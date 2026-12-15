@@ -29,13 +29,15 @@
 - **Hold Control and press Tab** to open the switcher showing your recent tabs. Press Tab or
   Shift-Tab to move through them, or hold the key to keep cycling. Let go of Control to switch, or press
   Esc to cancel. You can also point at a tab, or click it.
-- Each window keeps its own list, built from the tabs you actually visit. Until you've visited two,
+- Each window keeps its own list, built from the tabs you actually visit. Links you open in the
+  background (Command-click) join it right behind the current tab. Until you've visited two tabs,
   Control-Tab works as it normally does in Safari. Other apps keep their own Control-Tab.
+- **Closing a tab** takes you back to the tab you were on before it, not the one next to it.
 - **Settings**, in the menu bar under the cat: how many recent tabs to show (2 to 16, default 5) and the
   switcher's size. The switcher fits itself to your Safari window, wrapping into rows when needed.
 
-tabby is a native menu bar app that uses about 20 MB of memory. It needs no Accessibility or Input
-Monitoring permission.
+tabby is a native menu bar app that uses about 20 MB of memory and no CPU while idle (see
+[Performance](#performance)). It needs no Accessibility or Input Monitoring permission.
 
 ## Install
 
@@ -82,7 +84,7 @@ Events (falling back to the extension).
 
 The switcher's glass matches the macOS app switcher by using two private AppKit details: a glass
 variant and an always-active window appearance. If a future macOS removes them, tabby falls back to
-standard clear glass.
+standard clear glass, and puts an exclamation mark next to the cat in the menu bar.
 
 To tune the timing, in milliseconds:
 
@@ -94,6 +96,27 @@ defaults write dev.mano.tabby holdDelayMs 220     # Tab held down: show the swit
 Logs: `log stream --predicate 'subsystem BEGINSWITH "dev.mano.tabby"'`
 
 Icons come from one vector drawing: `swift scripts/make-icons.swift` regenerates them all.
+
+## Performance
+
+Measured on an M-series MacBook (macOS 27.3) with tabby 1.2.0:
+
+| | Memory | CPU at idle | CPU per tab switch |
+|---|---|---|---|
+| tabby (menu bar app) | 18 MB | 0%, a wakeup every few seconds | about 8 ms |
+| extension helper (writes thumbnails) | 5 MB | 0% | about 27 ms |
+| extension script in Safari, per profile | about 12 MB | 0% | about 4 ms |
+
+- **Memory.** An empty menu bar app already takes about 11 MB, so tabby's own share is about 7 MB:
+  the switcher (built once so it opens instantly), thumbnails decoded at the size they're drawn, and
+  favicons. Thumbnails grow with the settings. At the defaults (5 tabs, 100%) each window holds about
+  1.5 MB; at 16 tabs and 160% it's about 12 MB. The switcher is empty while hidden.
+- **CPU.** Nothing runs while you aren't switching tabs: no timers or polling. The Control key is only
+  watched while the switcher is open. Each tab switch costs about 40 ms of CPU across tabby's processes,
+  mostly the helper shrinking Safari's screenshot into a thumbnail. Safari also spends roughly 20 ms
+  taking that screenshot.
+- **Battery.** Energy impact rounds to zero. Even at a few hundred tab switches a day, the total is
+  about 20 seconds of CPU time.
 
 ## License
 
