@@ -1,0 +1,39 @@
+import Foundation
+
+/// User settings, kept in the app's defaults. Changes post `Settings.changed`.
+enum Settings {
+    static let changed = Notification.Name("dev.mano.tabby.settings-changed")
+
+    /// How many recent tabs the switcher offers.
+    static let historyRange = 2...16
+    static let defaultHistorySize = 5
+
+    static var historySize: Int {
+        get {
+            let v = UserDefaults.standard.integer(forKey: "historySize")
+            return v == 0 ? defaultHistorySize : min(max(v, historyRange.lowerBound), historyRange.upperBound)
+        }
+        set {
+            let v = min(max(newValue, historyRange.lowerBound), historyRange.upperBound)
+            guard v != historySize else { return }
+            UserDefaults.standard.set(v, forKey: "historySize")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
+    /// The switcher's size relative to the default (1 = 100%).
+    static let overlayScaleRange: ClosedRange<Double> = 0.6...1.6
+
+    static var overlayScale: Double {
+        get {
+            let v = UserDefaults.standard.double(forKey: "overlayScale")
+            return v == 0 ? 1 : min(max(v, overlayScaleRange.lowerBound), overlayScaleRange.upperBound)
+        }
+        set {
+            let v = min(max((newValue * 20).rounded() / 20, overlayScaleRange.lowerBound), overlayScaleRange.upperBound)
+            guard v != overlayScale else { return }
+            UserDefaults.standard.set(v, forKey: "overlayScale")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+}

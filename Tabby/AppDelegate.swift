@@ -2,7 +2,7 @@ import AppKit
 import ServiceManagement
 
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var isReady = false
     private var onboarding: OnboardingWindow?
+    private var statusMenu: StatusMenu?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Tabby has no windows but must keep listening for Control-Tab.
@@ -55,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showOnboarding()
     }
 
-    @objc private func showOnboarding() {
+    private func showOnboarding() {
         if onboarding == nil {
             onboarding = OnboardingWindow(bridge: bridge) { [weak self] in
                 // Free the window once closed; Tabby otherwise has no windows.
@@ -94,63 +95,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         icon?.isTemplate = true
         icon?.accessibilityDescription = "tabby"
         item.button?.image = icon
-        let menu = NSMenu()
-        menu.delegate = self
-        item.menu = menu
+        let menu = StatusMenu(bridge: bridge, isReady: { [weak self] in self?.isReady ?? false },
+                              showGuide: { [weak self] in self?.showOnboarding() },
+                              showAbout: { AppInfo.showAboutPanel() })
+        item.menu = menu.menu
+        statusMenu = menu
         statusItem = item
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        bridge.refreshExtensionState()
-        let enabled = bridge.extensionEnabled
-
-        let header = NSMenuItem(title: isReady ? "tabby is ready" : "tabby needs the Safari extension",
-                                action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-        menu.addItem(.separator())
-        menu.addItem(item(enabled ? "Safari Extension: On" : "Turn On Safari Extension…",
-                          #selector(openExtensionSettings), checked: enabled))
-        menu.addItem(item("Launch at Login", #selector(toggleLoginItem),
-                          checked: SMAppService.mainApp.status == .enabled))
-        menu.addItem(item("Setup Guide…", #selector(showOnboarding)))
-        menu.addItem(.separator())
-        menu.addItem(item("About tabby", #selector(showAbout)))
-        menu.addItem(item("Quit tabby", #selector(NSApplication.terminate(_:)), key: "q"))
-
-        // Counts up to 999,999 always show in full; bigger ones only while the menu is already that
-        // wide, otherwise they're abbreviated ("1.234 mil") so the menu never grows for them.
-        let font = NSFont.menuFont(ofSize: 0)
-        let width = { (text: String) in NSAttributedString(string: text, attributes: [.font: font]).size().width }
-        let limit = max(menu.items.map { width($0.title) }.max() ?? 0, width("Switched tabs 999,999 times"))
-        let phrase = SwitchCounter.phrase({ "Switched tabs \($0)" }, fits: { width($0) <= limit })
-        let count = NSMenuItem(title: phrase.text, action: nil, keyEquivalent: "")
-        count.isEnabled = false
-        menu.insertItem(count, at: 1)
-    }
-
-    private func item(_ title: String, _ action: Selector, checked: Bool = false, key: String = "") -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        item.target = action == #selector(NSApplication.terminate(_:)) ? NSApp : self
-        item.state = checked ? .on : .off
-        return item
-    }
-
-    @objc private func showAbout() {
-        AppInfo.showAboutPanel()
-    }
-
-    @objc private func openExtensionSettings() {
-        bridge.showExtensionSettings()
-    }
-
-    @objc private func toggleLoginItem() {
-        let service = SMAppService.mainApp
-        do {
-            if service.status == .enabled { try service.unregister() } else { try service.register() }
-        } catch {
-            log.error("login item: \(error.localizedDescription, privacy: .public)")
-        }
     }
 }

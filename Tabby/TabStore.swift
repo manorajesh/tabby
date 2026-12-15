@@ -29,8 +29,18 @@ final class TabStore {
                 DispatchQueue.main.async { isState ? store.reloadState() : store.reloadThumbs() }
             }, name as CFString, nil, .deliverImmediately)
         }
+        // A new history size changes which thumbnails are needed; a new switcher size changes the
+        // size they're decoded at. Wait for a slider to settle before redoing the work.
+        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.settingsWork?.cancel()
+            let work = DispatchWorkItem { self?.thumbs.removeAll(); self?.reloadThumbs() }
+            self?.settingsWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        }
         reloadState()
     }
+
+    private var settingsWork: DispatchWorkItem?
 
     var hasState: Bool { !profiles.isEmpty }
 
@@ -65,7 +75,9 @@ final class TabStore {
         var wanted = Set<String>()
         for state in profiles.values {
             for window in state.windows {
-                for tab in window.tabs { wanted.insert(Shared.thumbName(profile: state.profile, tabID: tab.id)) }
+                for tab in window.tabs.prefix(Settings.historySize) {
+                    wanted.insert(Shared.thumbName(profile: state.profile, tabID: tab.id))
+                }
             }
         }
         thumbs = thumbs.filter { wanted.contains($0.key) }
@@ -94,7 +106,7 @@ final class TabStore {
               w > 0, h > 0
         else { return nil }
         let backing = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
-        let target = OverlayPanel.Metrics.maxThumbSize
+        let target = OverlayPanel.Metrics.current.maxThumbSize
         let fill = max(target.width * backing / w, target.height * backing / h)
         guard fill < 1 else {
             return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)

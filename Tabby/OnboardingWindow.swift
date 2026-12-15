@@ -135,7 +135,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
         body.addArrangedSubview(title("Welcome to tabby"))
         body.addArrangedSubview(text(
             "tabby brings Arc-style recent-tab switching to Safari. Tap Control-Tab to jump back to "
-            + "your last tab, or hold Control and keep pressing Tab to pick from your five most recent tabs."))
+            + "your last tab, or hold Control and keep pressing Tab to pick from your recent tabs."))
         body.addArrangedSubview(text("Setup takes about a minute.", secondary: true))
     }
 

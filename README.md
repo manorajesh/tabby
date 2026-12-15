@@ -26,10 +26,13 @@
 ## What it does
 
 - **Tap Control-Tab** to jump back to your last tab. Tap again to flip between the two.
-- **Hold Control and press Tab** to open the switcher showing your five most recent tabs. Press Tab or
+- **Hold Control and press Tab** to open the switcher showing your recent tabs. Press Tab or
   Shift-Tab to move through them, or hold the key to keep cycling. Let go of Control to switch, or press
   Esc to cancel. You can also point at a tab, or click it.
-- Each window keeps its own list. Other apps keep their own Control-Tab.
+- Each window keeps its own list, built from the tabs you actually visit. Until you've visited two,
+  Control-Tab works as it normally does in Safari. Other apps keep their own Control-Tab.
+- **Settings**, in the menu bar under the cat: how many recent tabs to show (2 to 16, default 5) and the
+  switcher's size. The switcher fits itself to your Safari window, wrapping into rows when needed.
 
 tabby is a native menu bar app that uses about 20 MB of memory. It needs no Accessibility or Input
 Monitoring permission.

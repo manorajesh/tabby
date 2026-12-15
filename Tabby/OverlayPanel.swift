@@ -3,39 +3,70 @@ import AppKit
 /// The switcher overlay: a borderless, non-activating panel with a Liquid Glass background and
 /// a frosted-tint highlight around the selected thumbnail. Built once and reused.
 final class OverlayPanel: NSPanel {
-    enum Metrics {
-        /// Overall UI scale; every size below is multiplied by it.
-        static let scale: CGFloat = 1.21
-        static let maxCards = 5
+    /// Every size in the switcher, for one value of the user's size setting.
+    struct Metrics {
+        /// What 100% looks like; the size setting multiplies it.
+        static let baseScale: CGFloat = 1.21
+        /// The most cards the switcher can show (the history setting's upper bound).
+        static let maxCards = Settings.historyRange.upperBound
+        static var current: Metrics { Metrics(user: CGFloat(Settings.overlayScale)) }
+
+        /// The size setting (1 = 100%).
+        let user: CGFloat
+        var scale: CGFloat { Self.baseScale * user }
+
         // Spacing follows Arc's switcher: cards sit edge to edge, each with generous padding
         // around its thumbnail and a roomy title row; the panel keeps a wide margin.
-        static let outerPadding: CGFloat = 13.5 * scale
-        static let gap: CGFloat = 0
-        static let cardPadding: CGFloat = 10.5 * scale
-        static let minCardWidth: CGFloat = 90 * scale
-        static let maxCardWidth: CGFloat = 158 * scale
-        static let thumbAspect: CGFloat = 1.5
-        static let titleGap: CGFloat = 10 * scale
-        static let titleHeight: CGFloat = 16 * scale
-        static let bottomPadding: CGFloat = 9 * scale
-        static let outerRadius: CGFloat = 22 * scale
+        var outerPadding: CGFloat { 13.5 * scale }
+        var cardPadding: CGFloat { 10.5 * scale }
+        var maxCardWidth: CGFloat { 158 * scale }
+        /// Cards shrink below their full size to fit the Safari window, down to this.
+        var minCardWidth: CGFloat { 2 * cardPadding + 48 * user }
+        let thumbAspect: CGFloat = 1.5
+        var titleGap: CGFloat { 10 * scale }
+        var titleHeight: CGFloat { 16 * scale }
+        var bottomPadding: CGFloat { 9 * scale }
+        var outerRadius: CGFloat { 22 * scale }
         /// The highlight is a tinted rounded rect hugging the selected thumbnail.
-        static let highlightRadius: CGFloat = 16
-        static let highlightInset: CGFloat = 7
+        var highlightRadius: CGFloat { 16 * user }
+        var highlightInset: CGFloat { 7 * user }
         /// Concentric with the highlight.
-        static let thumbRadius: CGFloat = highlightRadius - highlightInset
-        // Title and favicon match Arc's on-screen sizes (12pt, 13pt), independent of `scale`.
-        static let fontSize: CGFloat = 13
-        static let iconSize: CGFloat = 13
-        static let placeholderSize: CGFloat = 24 * scale
-        static let iconTitleGap: CGFloat = 6.5
+        var thumbRadius: CGFloat { highlightRadius - highlightInset }
+        // At 100%, title and favicon match Arc's on-screen sizes (13pt).
+        var fontSize: CGFloat { 13 * user }
+        var iconSize: CGFloat { 13 * user }
+        var placeholderSize: CGFloat { 24 * scale }
+        var iconTitleGap: CGFloat { 6.5 * user }
+        /// A card's height besides its thumbnail.
+        var cardChrome: CGFloat { cardPadding + titleGap + titleHeight + bottomPadding }
         /// The largest thumbnail a card shows, in points.
-        static var maxThumbSize: CGSize {
+        var maxThumbSize: CGSize {
             let w = maxCardWidth - 2 * cardPadding
             return CGSize(width: w, height: (w / thumbAspect).rounded())
         }
         /// Room around the glass for the drop shadow.
         static let shadowMargin: CGFloat = ShadowView.shadowMargin
+
+        func thumbHeight(cardWidth: CGFloat) -> CGFloat { ((cardWidth - 2 * cardPadding) / thumbAspect).rounded() }
+        func cardHeight(cardWidth: CGFloat) -> CGFloat { cardChrome + thumbHeight(cardWidth: cardWidth) }
+
+        /// Rows, columns and card width for `count` cards inside `space`: one row (like Arc) while
+        /// cards stay at least 80% of full size, otherwise as few rows as keep them that big, or
+        /// failing that the arrangement with the biggest cards.
+        func grid(count: Int, in space: NSSize) -> (rows: Int, columns: Int, cardWidth: CGFloat) {
+            var best = (rows: 1, columns: count, cardWidth: CGFloat(0))
+            for rows in 1...max(count, 1) {
+                let columns = Int((Double(count) / Double(rows)).rounded(.up))
+                guard (rows - 1) * columns < count else { continue }   // no empty rows
+                let byWidth = (space.width - 2 * outerPadding) / CGFloat(columns)
+                let byHeight = ((space.height - 2 * outerPadding) / CGFloat(rows) - cardChrome) * thumbAspect + 2 * cardPadding
+                let width = min(maxCardWidth, byWidth, byHeight).rounded(.down)
+                if width >= 0.8 * maxCardWidth { best = (rows, columns, width); break }
+                if width > best.cardWidth + 0.5 { best = (rows, columns, width) }
+            }
+            best.cardWidth = max(best.cardWidth, minCardWidth)
+            return best
+        }
     }
 
     var onClick: ((Int) -> Void)?
@@ -51,6 +82,7 @@ final class OverlayPanel: NSPanel {
     private(set) var isShown = false
     private var count = 0
     private var selected = 0
+    private var metrics = Metrics.current
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
@@ -77,19 +109,17 @@ final class OverlayPanel: NSPanel {
         // The panel is the macOS app switcher's frosted glass; its tint adapts to the page behind
         // (see `adaptGlass`).
         Glass.useSwitcherMaterial(background, subdued: true)
-        background.cornerRadius = Metrics.outerRadius
         content.addSubview(background)
 
         // The highlight is just a white tint over the panel's frosted glass: no rim, no
         // refraction. It wraps the thumbnail only.
         highlight.wantsLayer = true
-        highlight.layer?.cornerRadius = Metrics.highlightRadius
         highlight.layer?.cornerCurve = .continuous
         content.addSubview(highlight)
         content.addSubview(host)
 
         for i in 0..<Metrics.maxCards {
-            let card = TabCardView(cornerRadius: Metrics.thumbRadius)
+            let card = TabCardView()
             card.onClick = { [weak self] in self?.onClick?(i) }
             cards.append(card)
             host.addSubview(card)
@@ -116,44 +146,50 @@ final class OverlayPanel: NSPanel {
     func show(tabs: [TabInfo], profile: String, selected: Int, over windowFrame: NSRect, store: TabStore) {
         count = min(tabs.count, Metrics.maxCards)
         guard count > 0 else { return }
+        let m = Metrics.current
+        metrics = m
 
         let screen = NSScreen.screens.first { $0.frame.intersects(windowFrame) && $0.frame.contains(NSPoint(x: windowFrame.midX, y: windowFrame.midY)) }
             ?? NSScreen.main
         let bounds = screen?.visibleFrame ?? windowFrame
-        let available = min(windowFrame.width, bounds.width) - 48
-
-        let n = CGFloat(count)
-        let cardWidth = min(max((available - 2 * Metrics.outerPadding - (n - 1) * Metrics.gap) / n,
-                                Metrics.minCardWidth), Metrics.maxCardWidth).rounded(.down)
-        let thumbWidth = cardWidth - 2 * Metrics.cardPadding
-        let thumbHeight = (thumbWidth / Metrics.thumbAspect).rounded()
-        let cardHeight = Metrics.cardPadding + thumbHeight + Metrics.titleGap + Metrics.titleHeight + Metrics.bottomPadding
-        let size = NSSize(width: 2 * Metrics.outerPadding + n * cardWidth + (n - 1) * Metrics.gap,
-                          height: 2 * Metrics.outerPadding + cardHeight)
+        // Fit inside the Safari window (and its screen), leaving a margin.
+        let space = NSSize(width: min(windowFrame.width, bounds.width) - 48,
+                           height: min(windowFrame.height, bounds.height) - 48)
+        let grid = m.grid(count: count, in: space)
+        let cardWidth = grid.cardWidth
+        let thumbHeight = m.thumbHeight(cardWidth: cardWidth)
+        let cardHeight = m.cardHeight(cardWidth: cardWidth)
+        let size = NSSize(width: 2 * m.outerPadding + CGFloat(grid.columns) * cardWidth,
+                          height: 2 * m.outerPadding + CGFloat(grid.rows) * cardHeight)
 
         var origin = NSPoint(x: windowFrame.midX - size.width / 2, y: windowFrame.midY - size.height / 2)
         origin.x = min(max(origin.x, bounds.minX + 8), bounds.maxX - size.width - 8)
         origin.y = min(max(origin.y, bounds.minY + 8), bounds.maxY - size.height - 8)
-        let m = Metrics.shadowMargin
+        let margin = Metrics.shadowMargin
 
         for (i, card) in cards.enumerated() {
             guard i < count else { card.isHidden = true; continue }
             card.isHidden = false
-            card.frame = NSRect(x: Metrics.outerPadding + CGFloat(i) * (cardWidth + Metrics.gap),
-                                y: Metrics.outerPadding, width: cardWidth, height: cardHeight)
-            card.layout(padding: Metrics.cardPadding, thumbHeight: thumbHeight,
-                        titleGap: Metrics.titleGap, titleHeight: Metrics.titleHeight)
+            let row = i / grid.columns, column = i % grid.columns
+            // A short last row is centred.
+            let inRow = min(grid.columns, count - row * grid.columns)
+            let rowInset = CGFloat(grid.columns - inRow) * cardWidth / 2
+            card.frame = NSRect(x: m.outerPadding + rowInset + CGFloat(column) * cardWidth,
+                                y: m.outerPadding + CGFloat(row) * cardHeight, width: cardWidth, height: cardHeight)
+            card.layout(metrics: m, thumbHeight: thumbHeight)
             card.configure(tab: tabs[i], thumbnail: store.thumbnail(profile: profile, tabID: tabs[i].id),
                            favicon: store.favicons.image(for: tabs[i]))
         }
 
-        setFrame(NSRect(x: origin.x - m, y: origin.y - m, width: size.width + 2 * m, height: size.height + 2 * m),
-                 display: false)
-        let glassRect = NSRect(x: m, y: m, width: size.width, height: size.height)
-        shadow.frame = NSRect(x: 0, y: 0, width: size.width + 2 * m, height: size.height + 2 * m)
-        content.frame = glassRect
+        setFrame(NSRect(x: origin.x - margin, y: origin.y - margin,
+                        width: size.width + 2 * margin, height: size.height + 2 * margin), display: false)
+        shadow.radius = m.outerRadius
+        shadow.frame = NSRect(x: 0, y: 0, width: size.width + 2 * margin, height: size.height + 2 * margin)
+        content.frame = NSRect(x: margin, y: margin, width: size.width, height: size.height)
+        background.cornerRadius = m.outerRadius
         background.frame = NSRect(origin: .zero, size: size)
         host.frame = NSRect(origin: .zero, size: size)
+        highlight.layer?.cornerRadius = m.highlightRadius
         adaptGlass(to: store.thumbnail(profile: profile, tabID: tabs[0].id))
         select(selected)
         orderFrontRegardless()
@@ -185,7 +221,7 @@ final class OverlayPanel: NSPanel {
         CATransaction.setDisableActions(true)
         let card = cards[selected]
         highlight.frame = content.convert(card.thumbFrame, from: card)
-            .insetBy(dx: -Metrics.highlightInset, dy: -Metrics.highlightInset)
+            .insetBy(dx: -metrics.highlightInset, dy: -metrics.highlightInset)
         CATransaction.commit()
     }
 
@@ -265,10 +301,15 @@ final class CardHost: FlippedView {
 /// (tens of MB). The interior is transparent, so the glass stays see-through.
 final class ShadowView: NSView {
     private static let margin: CGFloat = 28
-    private static let radius = OverlayPanel.Metrics.outerRadius
+
+    /// The glass's corner radius; the shadow image is redrawn only when it changes.
+    var radius: CGFloat = 22 {
+        didSet { if radius != oldValue { needsDisplay = true } }
+    }
+    private var cached: (radius: CGFloat, image: CGImage)?
 
     /// Corners hold the whole blur; the 2pt centre row/column stretches.
-    private static let image: CGImage? = {
+    private static func image(radius: CGFloat) -> CGImage? {
         let inset = margin + radius
         let side = 2 * inset + 2
         let scale: CGFloat = 2
@@ -290,7 +331,7 @@ final class ShadowView: NSView {
         ctx.setFillColor(NSColor.black.cgColor)
         ctx.fillPath()
         return ctx.makeImage()
-    }()
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -302,9 +343,10 @@ final class ShadowView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        guard let layer, let image = Self.image else { return }
+        if cached?.radius != radius, let image = Self.image(radius: radius) { cached = (radius, image) }
+        guard let layer, let image = cached?.image else { return }
         let side = CGFloat(image.width) / 2
-        let inset = Self.margin + Self.radius
+        let inset = Self.margin + radius
         layer.contents = image
         layer.contentsScale = 2
         layer.contentsCenter = CGRect(x: inset / side, y: inset / side,
@@ -323,10 +365,9 @@ final class TabCardView: NSView {
     private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
 
-    init(cornerRadius: CGFloat) {
+    init() {
         super.init(frame: .zero)
         thumb.wantsLayer = true
-        thumb.layer?.cornerRadius = cornerRadius
         thumb.layer?.cornerCurve = .continuous
         thumb.layer?.masksToBounds = true
         thumb.layer?.contentsGravity = .resizeAspectFill
@@ -342,7 +383,6 @@ final class TabCardView: NSView {
         icon.imageScaling = .scaleProportionallyUpOrDown
         addSubview(icon)
 
-        title.font = .systemFont(ofSize: OverlayPanel.Metrics.fontSize, weight: .semibold)
         title.textColor = .labelColor
         let shadow = NSShadow()
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
@@ -361,15 +401,18 @@ final class TabCardView: NSView {
 
     var thumbFrame: NSRect { thumb.frame }
 
-    func layout(padding: CGFloat, thumbHeight: CGFloat, titleGap: CGFloat, titleHeight: CGFloat) {
+    func layout(metrics m: OverlayPanel.Metrics, thumbHeight: CGFloat) {
+        let padding = m.cardPadding, titleHeight = m.titleHeight
+        if title.font?.pointSize != m.fontSize { title.font = .systemFont(ofSize: m.fontSize, weight: .semibold) }
+        thumb.layer?.cornerRadius = m.thumbRadius
         let width = bounds.width - 2 * padding
         thumb.frame = NSRect(x: padding, y: padding, width: width, height: thumbHeight)
-        let p = OverlayPanel.Metrics.placeholderSize
+        let p = m.placeholderSize
         placeholder.frame = NSRect(x: (width - p) / 2, y: (thumbHeight - p) / 2, width: p, height: p)
-        let rowY = padding + thumbHeight + titleGap
-        let iconSize = OverlayPanel.Metrics.iconSize
+        let rowY = padding + thumbHeight + m.titleGap
+        let iconSize = m.iconSize
         icon.frame = NSRect(x: padding + 2, y: rowY + (titleHeight - iconSize) / 2, width: iconSize, height: iconSize)
-        let titleX = icon.frame.maxX + OverlayPanel.Metrics.iconTitleGap
+        let titleX = icon.frame.maxX + m.iconTitleGap
         let titleSize = title.intrinsicContentSize.height
         title.frame = NSRect(x: titleX, y: rowY + (titleHeight - titleSize) / 2,
                              width: bounds.width - titleX - padding, height: titleSize)
