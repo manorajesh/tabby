@@ -3,6 +3,8 @@
 //
 // History only holds tabs the user has actually visited since the extension started (each
 // window starts with just its active tab), so the switcher never offers tabs it can't rank.
+// Links opened in the background join it just behind the current tab. Closing the current tab
+// goes back to the previous one in history (like Arc), not to its neighbour.
 "use strict";
 
 const APP_ID = "dev.mano.tabby";
@@ -15,6 +17,11 @@ const visited = new Set(); // tabIds activated since the extension started
 let focusedWindowId = WINDOW_NONE;
 let focusedAt = 0;
 let profile = null;        // learned from the native handler's reply
+
+// Closing the current tab: Safari activates a neighbour, before or after reporting the removal.
+const CLOSE_WINDOW_MS = 600;
+const lastActivation = new Map(); // windowId -> { tabId, before: [tabId] (history before it), wasVisited, at }
+const closing = new Map();        // windowId -> { target, until }: going back to target, ignore other activations
 
 // ---------- native messaging ----------
 
@@ -185,6 +192,11 @@ async function capture(windowId, tabId) {
 // ---------- browser events ----------
 
 browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    const pending = closing.get(windowId);
+    closing.delete(windowId);
+    // Safari's neighbour after a close; tabby is switching back to `target` instead.
+    if (pending && Date.now() < pending.until && tabId !== pending.target) return;
+    lastActivation.set(windowId, { tabId, before: [...listFor(windowId)], wasVisited: visited.has(tabId), at: Date.now() });
     touch(windowId, tabId);
     scheduleFlush();
     scheduleCapture(windowId, tabId, 250);
@@ -192,8 +204,14 @@ browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
 });
 
 browser.tabs.onCreated.addListener((tab) => {
-    // A new tab joins the history when it's first activated (onActivated), not before.
     remember(tab);
+    // A tab opened in the background (Command-click, "Open Link in New Tab") joins the history
+    // just behind the current tab. Other new tabs join when first activated (onActivated).
+    const ids = mru.get(tab.windowId);
+    if (!tab.active && ids && ids.length > 0 && !ids.includes(tab.id)) {
+        visited.add(tab.id);
+        ids.splice(1, 0, tab.id);
+    }
     refreshIndexes(tab.windowId);
 });
 
@@ -207,6 +225,7 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
 });
 
 browser.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
+    if (!isWindowClosing) returnToPrevious(tabId, windowId);
     detach(tabId, windowId);
     tabs.delete(tabId);
     visited.delete(tabId);
@@ -215,6 +234,31 @@ browser.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
     if (!isWindowClosing) refreshIndexes(windowId);
     else scheduleFlush();
 });
+
+// If `tabId` (being closed) was the current tab, switch to the one before it in history
+// instead of the neighbour Safari picks.
+function returnToPrevious(tabId, windowId) {
+    const ids = listFor(windowId);
+    const last = lastActivation.get(windowId);
+    let neighbour = null;
+    if (last && last.before[0] === tabId && ids[0] === last.tabId && ids[0] !== tabId
+        && Date.now() - last.at < CLOSE_WINDOW_MS) {
+        // Safari already activated its neighbour: undo that.
+        neighbour = last.tabId;
+        ids.length = 0;
+        ids.push(...last.before.filter((id) => tabs.has(id)));
+        if (!last.wasVisited) visited.delete(neighbour);
+    } else if (ids[0] !== tabId) {
+        return; // a background tab
+    }
+    const target = ids.find((id) => id !== tabId);
+    if (target == null || target === neighbour) {
+        if (neighbour != null) touch(windowId, neighbour); // nothing better to go back to
+        return;
+    }
+    closing.set(windowId, { target, until: Date.now() + CLOSE_WINDOW_MS });
+    browser.tabs.update(target, { active: true }).catch(() => closing.delete(windowId));
+}
 
 browser.tabs.onMoved.addListener((_tabId, { windowId }) => refreshIndexes(windowId));
 
