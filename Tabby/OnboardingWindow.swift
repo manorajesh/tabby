@@ -72,10 +72,19 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
 
         content.addSubview(body)
         content.addSubview(footer)
+        // Each page sits in the middle of the space between the title bar and the buttons.
+        let area = NSLayoutGuide()
+        content.addLayoutGuide(area)
         NSLayoutConstraint.activate([
-            body.topAnchor.constraint(equalTo: content.topAnchor, constant: 40),
-            body.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 44),
-            body.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -44),
+            area.topAnchor.constraint(equalTo: content.topAnchor, constant: 28),
+            area.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -12),
+            area.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 44),
+            area.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -44),
+            body.centerYAnchor.constraint(equalTo: area.centerYAnchor),
+            body.centerXAnchor.constraint(equalTo: area.centerXAnchor),
+            body.topAnchor.constraint(greaterThanOrEqualTo: area.topAnchor),
+            body.leadingAnchor.constraint(greaterThanOrEqualTo: area.leadingAnchor),
+            body.widthAnchor.constraint(lessThanOrEqualTo: area.widthAnchor),
             footer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
             footer.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
