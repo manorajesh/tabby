@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Turning profile shortcuts off brings back any window they hid.
         NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
             if !Settings.profileShortcuts { self?.profiles.restoreHiddenWindows() }
+            self?.updateStatusIcon()
         }
         store.onChange = { [weak self] in self?.stateChanged() }
         store.favicons.onLoad = { [weak self] in self?.controller.storeChanged() }
@@ -40,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keys.setSafariFrontmost(isSafari)
         }
         bridge.onExtensionStateChange = { [weak self] in self?.stateChanged() }
+        bridge.onAutomationChange = { [weak self] in self?.updateStatusIcon() }
         keys.setSafariFrontmost(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == SafariBridge.bundleID)
         bridge.refreshExtensionState()
         stateChanged()
@@ -87,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isReady = ready
             log.info("ready=\(ready) (state: \(self.store.hasState), extension: \(self.bridge.extensionEnabled))")
             keys.setReady(ready)
+            updateStatusIcon()
         }
         controller.storeChanged()
     }
@@ -104,7 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setUpStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = Self.menuBarIcon(warning: Glass.isFallback)
+        statusItem = item
+        updateStatusIcon()
         let menu = StatusMenu(bridge: bridge, isReady: { [weak self] in self?.isReady ?? false },
                               profiles: { [weak self] in
                                   self?.profiles.profiles.map { $0.name ?? "unnamed" } ?? [] },
@@ -113,10 +117,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               showAbout: { AppInfo.showAboutPanel() })
         item.menu = menu.menu
         statusMenu = menu
-        statusItem = item
     }
 
-    /// The cat, with an exclamation mark beside it when the switcher is using its fallback look.
+    /// What needs the user's attention, as the menu explains it; the menu bar icon shows an
+    /// exclamation mark while there's anything.
+    private var issues: [String] {
+        var issues: [String] = []
+        if !isReady { issues.append("needs the Safari extension") }
+        if Glass.isFallback { issues.append("switcher may look off") }
+        if Settings.profileShortcuts, bridge.automationAllowed == false { issues.append("Safari control is off") }
+        return issues
+    }
+
+    private func updateStatusIcon() {
+        guard let button = statusItem?.button else { return }
+        let issues = issues
+        let warning = !issues.isEmpty
+        if warning != showsWarning || button.image == nil {
+            showsWarning = warning
+            button.image = Self.menuBarIcon(warning: warning)
+        }
+        button.image?.accessibilityDescription = warning ? "tabby, " + issues.joined(separator: ", ") : "tabby"
+    }
+
+    private var showsWarning = false
+
+    /// The cat, with an exclamation mark beside it when something needs attention.
     private static func menuBarIcon(warning: Bool) -> NSImage? {
         guard let cat = NSImage(named: "MenuBarIcon") else { return nil }
         let icon: NSImage
@@ -134,7 +160,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             icon = cat
         }
         icon.isTemplate = true
-        icon.accessibilityDescription = warning ? "tabby, switcher may look off" : "tabby"
         return icon
     }
 }

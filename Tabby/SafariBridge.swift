@@ -136,7 +136,11 @@ final class SafariBridge {
     }
 
     /// nil until known. Asking ahead of time keeps the one-time consent prompt out of a switch.
-    private var automationAllowed: Bool?
+    /// Whether macOS lets tabby control Safari; nil until known.
+    private(set) var automationAllowed: Bool? {
+        didSet { if automationAllowed != oldValue { onAutomationChange?() } }
+    }
+    var onAutomationChange: (() -> Void)?
 
     enum AutomationState { case allowed, denied, notAsked }
 

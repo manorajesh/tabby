@@ -16,6 +16,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private lazy var settingsRow = DisclosureRow(title: "Settings") { [weak self] expanded in
         self?.setSettingsExpanded(expanded)
     }
+    /// The menu window's frame with the section open, and its height with it closed.
+    private var openFrame: NSRect = .zero
+    private var closedHeight: CGFloat = 0
+    private var slide: (from: CGFloat, to: CGFloat, start: CFTimeInterval?, duration: CFTimeInterval)?
+    private var slideLink: CADisplayLink?
+    /// While sliding: the menu's own rows for the section and for what follows it (the separator,
+    /// About and Quit), with their frames when the section is open.
+    private var slidingRows: (section: [(view: NSView, frame: NSRect)], below: [(view: NSView, frame: NSRect)])?
 
     init(bridge: SafariBridge, isReady: @escaping () -> Bool, profiles: @escaping () -> [String],
          moveProfile: @escaping (Int, Int) -> Void,
@@ -29,13 +37,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
-        // No item uses a checkmark, so titles keep one position that custom rows can match. The
-        // menu is already wide enough for the settings section: an open menu doesn't widen when
-        // items are added.
+        // The menu is already wide enough for the settings section: an open menu doesn't widen
+        // when items are added.
         let font = NSFont.menuFont(ofSize: 0)
-        let widest = ["Turn On Safari Extension…", "Switched tabs 999,999 times"]
+        let widest = ["Switched tabs 999,999 times", "Turn On Safari Extension…"]
             .map { NSAttributedString(string: $0, attributes: [.font: font]).size().width }.max() ?? 0
-        menu.minimumWidth = (MenuMetrics.titleX + MenuMetrics.indent + widest + 72).rounded(.up)
+        menu.minimumWidth = (MenuMetrics.titleX + widest + 72).rounded(.up)
     }
 
     // MARK: Building
@@ -44,20 +51,32 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         bridge.refreshExtensionState()
 
-        let header = NSMenuItem(title: isReady() ? "tabby is ready" : "tabby needs the Safari extension",
+        let ready = isReady()
+        let header = NSMenuItem(title: ready ? "tabby is ready" : "tabby needs the Safari extension",
                                 action: nil, keyEquivalent: "")
         header.isEnabled = false
+        // The status itself in a soft green or red.
+        let font = NSFont.menuFont(ofSize: 0)
+        let status = NSMutableAttributedString(string: "tabby ", attributes: [.font: font, .foregroundColor: NSColor.disabledControlTextColor])
+        status.append(NSAttributedString(string: ready ? "is " : "", attributes: [.font: font, .foregroundColor: NSColor.disabledControlTextColor]))
+        status.append(NSAttributedString(string: ready ? "ready" : "needs the Safari extension",
+                                         attributes: [.font: font, .foregroundColor: ready ? StatusColor.good : StatusColor.bad]))
+        header.attributedTitle = status
         menu.addItem(header)
         menu.addItem(.separator())
 
+        stopSlide()
+        // The row is reused, and the menu sizes itself to its rows: keep the menu from growing a
+        // little more each time it opens.
+        settingsRow.setFrameSize(NSSize(width: 180, height: MenuMetrics.rowHeight))
         settingsRow.isExpanded = false
+        settingsRow.progress = 0
         let settings = NSMenuItem()
         settings.view = settingsRow
         menu.addItem(settings)
-        // The section is built up front but hidden: an open menu sizes its titles from the items
-        // it had when it opened, so adding them later would truncate them.
+        // The section's rows join the menu only while it's open. The menu's minimum width already
+        // fits them: an open menu doesn't widen for items added later.
         settingsItems = makeSettingsItems()
-        settingsItems.forEach { $0.isHidden = true; menu.addItem($0) }
 
         menu.addItem(.separator())
         menu.addItem(item("About tabby", #selector(about)))
@@ -66,10 +85,20 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(quit)
 
         menu.insertItem(countItem(), at: 1)
-        if Glass.isFallback { menu.insertItem(fallbackItem(), at: 2) }
+        var note = 2
+        if Glass.isFallback { menu.insertItem(fallbackItem(), at: note); note += 1 }
+        if Settings.profileShortcuts, bridge.automationAllowed == false { menu.insertItem(automationItem(), at: note) }
     }
 
     /// Explains the exclamation mark on the menu bar icon.
+    /// Explains the exclamation mark when macOS won't let tabby control Safari.
+    private func automationItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Safari control is off", action: #selector(guide), keyEquivalent: "")
+        item.target = self
+        item.subtitle = "Profile shortcuts need it. Open the setup guide."
+        return item
+    }
+
     private func fallbackItem() -> NSMenuItem {
         let item = NSMenuItem(title: "Switcher may look off", action: #selector(openFallbackNote), keyEquivalent: "")
         item.target = self
@@ -90,8 +119,149 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         return count
     }
 
+    // MARK: Sliding the settings open
+
+    private var sectionInMenu: Bool { settingsItems.first?.menu != nil }
+
+    /// Adds or removes all of the section's rows in one change. Hiding rows one by one makes the
+    /// menu resize and redraw for each, and those in-between states can reach the screen.
+    private func setSectionInMenu(_ shown: Bool) {
+        var items = menu.items.filter { !settingsItems.contains($0) }
+        if shown, let i = items.firstIndex(where: { $0.view === settingsRow }) {
+            items.insert(contentsOf: settingsItems, at: i + 1)
+        }
+        menu.items = items
+    }
+
+    /// Slides the section open or closed by moving the menu's bottom edge, with the rows below the
+    /// section (About, Quit) riding along on it and the section's rows tucking under them. The rows
+    /// join the menu at the start of opening and leave at the end of closing, each in one change,
+    /// so the menu lays itself out once and each frame only moves the window's edge and a few
+    /// layers: about a millisecond of work.
     private func setSettingsExpanded(_ expanded: Bool) {
-        settingsItems.forEach { $0.isHidden = !expanded }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let window = settingsRow.window, settingsRow.enclosingScrollView != nil else {
+            stopSlide()
+            restoreRows()
+            setSectionInMenu(expanded)
+            settingsRow.progress = expanded ? 1 : 0
+            return
+        }
+        if expanded, !sectionInMenu {
+            // Add the rows at once, then put the window back to where it was to slide from there.
+            closedHeight = window.frame.height
+            setSectionInMenu(true)
+            openFrame = window.frame
+            slidingRows = captureRows()
+            setMenuHeight(closedHeight)
+        } else if slidingRows == nil {
+            slidingRows = captureRows()
+        }
+        // Mid-slide, turn around from wherever the edge is.
+        let from = window.frame.height
+        slide = (from, expanded ? openFrame.height : closedHeight, nil, expanded ? 0.2 : 0.16)
+        if slideLink == nil {
+            slideLink = settingsRow.displayLink(target: self, selector: #selector(slideStep))
+            // Menus track in their own run loop mode.
+            slideLink?.add(to: .main, forMode: .common)
+        }
+    }
+
+    @objc private func slideStep(_ link: CADisplayLink) {
+        guard var slide else { return stopSlide() }
+        // The clock starts at the first frame, so showing the rows doesn't eat into the slide.
+        let start = slide.start ?? link.timestamp
+        slide.start = start
+        self.slide = slide
+        let t = min(1, (link.targetTimestamp - start) / slide.duration)
+        let eased = 1 - pow(1 - t, 4)  // ease out: quick start, soft landing
+        setMenuHeight(slide.from + (slide.to - slide.from) * eased)
+        if t >= 1 {
+            stopSlide()
+            if slide.to == closedHeight {
+                // The rows below are already where the closed menu puts them: take the section out
+                // first, so no frame ever shows them back in their open places.
+                setSectionInMenu(false)
+                clearMasks()
+                slidingRows = nil
+            } else {
+                restoreRows()
+            }
+        }
+    }
+
+    private func stopSlide() {
+        slideLink?.invalidate()
+        slideLink = nil
+        slide = nil
+    }
+
+    /// The menu draws its items as rows of a table; finds the rows for the section and below it.
+    private func captureRows() -> (section: [(view: NSView, frame: NSRect)], below: [(view: NSView, frame: NSRect)])? {
+        guard let table = settingsRow.enclosingScrollView?.documentView as? NSTableView,
+              let last = settingsItems.last else { return nil }
+        let visible = menu.items.filter { !$0.isHidden }
+        guard table.numberOfRows == visible.count, let lastIndex = visible.firstIndex(of: last) else { return nil }
+        var section: [(view: NSView, frame: NSRect)] = [], below: [(view: NSView, frame: NSRect)] = []
+        for (i, item) in visible.enumerated() {
+            guard let row = table.rowView(atRow: i, makeIfNecessary: false) else { return nil }
+            row.wantsLayer = true
+            row.layer?.mask = nil  // a reused row may still carry one
+            if settingsItems.contains(item) { section.append((row, row.frame)) }
+            else if i > lastIndex { below.append((row, row.frame)) }
+        }
+        return (section, below)
+    }
+
+    /// Moves the rows below the section up by `lift`, and clips the section's rows where they meet.
+    private func placeRows(lift: CGFloat) {
+        guard let rows = slidingRows else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let cut = (rows.below.map(\.frame.minY).min() ?? .greatestFiniteMagnitude) - lift
+        for (view, frame) in rows.below { view.setFrameOrigin(NSPoint(x: frame.minX, y: frame.minY - lift)) }
+        for (view, frame) in rows.section {
+            let shown = min(max(cut - frame.minY, 0), frame.height)
+            guard let layer = view.layer else { continue }
+            if shown >= frame.height {
+                layer.mask = nil
+            } else {
+                let mask = layer.mask ?? CALayer()
+                mask.backgroundColor = NSColor.black.cgColor
+                // The table is flipped; keep the row's top part.
+                let flipped = layer.isGeometryFlipped || view.isFlipped
+                mask.frame = CGRect(x: 0, y: flipped ? 0 : frame.height - shown, width: frame.width, height: shown)
+                layer.mask = mask
+            }
+        }
+        CATransaction.commit()
+    }
+
+    private func restoreRows() {
+        placeRows(lift: 0)
+        slidingRows = nil
+    }
+
+    private func clearMasks() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        slidingRows?.section.forEach { $0.view.layer?.mask = nil }
+        CATransaction.commit()
+    }
+
+    /// Resizes the open menu from its top edge, keeping its content pinned to the top.
+    private func setMenuHeight(_ height: CGFloat) {
+        guard let window = settingsRow.window, let scroll = settingsRow.enclosingScrollView,
+              let parent = scroll.superview else { return }
+        let h = height.rounded()
+        window.setFrame(NSRect(x: openFrame.minX, y: openFrame.maxY - h, width: openFrame.width, height: h),
+                        display: false)
+        var frame = scroll.frame
+        frame.origin.y = parent.isFlipped ? 0 : parent.bounds.height - frame.height
+        scroll.frame = frame
+        placeRows(lift: openFrame.height - h)
+        let range = openFrame.height - closedHeight
+        settingsRow.progress = range > 0 ? min(max((h - closedHeight) / range, 0), 1) : 0
     }
 
     private var preview: OverlayPanel?
@@ -112,25 +282,34 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         preview?.showPreview(over: previewFrame)
     }
 
-    func menuDidClose(_ menu: NSMenu) { previewSize(false) }
+    private func refreshPreview() { preview?.showPreview(over: previewFrame) }
+
+    func menuDidClose(_ menu: NSMenu) {
+        previewSize(false)
+        stopSlide()
+        restoreRows()
+    }
 
     private func makeSettingsItems() -> [NSMenuItem] {
         let enabled = bridge.extensionEnabled
         let history = SliderRow(
             title: "Recent tabs", range: Double(Settings.historyRange.lowerBound)...Double(Settings.historyRange.upperBound),
             value: Double(Settings.historySize), ticks: Settings.historyRange.count, topInset: 6,
-            format: { "\(Int($0))" }, onChange: { Settings.historySize = Int($0.rounded()) })
+            format: { "\(Int($0))" }, onChange: { [weak self] value in
+                let old = Settings.historySize
+                Settings.historySize = Int(value.rounded())
+                if old != Settings.historySize { self?.refreshPreview() }
+            })
+        history.slider.onTracking = { [weak self] in self?.previewSize($0) }
         let size = SliderRow(
             title: "Switcher size", range: Settings.overlayScaleRange, value: Settings.overlayScale, ticks: 0,
-            detent: 1, format: { "\(Int(($0 * 20).rounded()) * 5)%" }, onChange: { [weak self] value in
+            step: 0.01, detent: 1, format: { "\(Int(($0 * 100).rounded()))%" }, onChange: { [weak self] value in
                 let old = Settings.overlayScale
                 Settings.overlayScale = value
-                guard let self, old != Settings.overlayScale else { return }
-                preview?.showPreview(over: previewFrame)
+                if old != Settings.overlayScale { self?.refreshPreview() }
             })
         size.slider.onTracking = { [weak self] in self?.previewSize($0) }
         let profiles = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
-        profiles.indentationLevel = 1
         profiles.submenu = makeProfilesMenu()
         return [
             viewItem(history),
@@ -138,9 +317,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             profiles,
             viewItem(SwitchRow(title: "Launch at Login", isOn: SMAppService.mainApp.status == .enabled,
                                onChange: { [weak self] in self?.setLoginItem($0) ?? false })),
-            item(enabled ? "Safari Extension: On" : "Turn On Safari Extension…", #selector(openExtensionSettings),
-                 indent: true),
-            item("Setup Guide…", #selector(guide), indent: true),
+            viewItem(StatusMenuRow(title: enabled ? "Safari Extension" : "Turn On Safari Extension…", isGood: enabled) {
+                [weak self] in
+                self?.menu.cancelTracking()
+                self?.bridge.showExtensionSettings()
+            }),
+            item("Setup Guide…", #selector(guide)),
         ]
     }
 
@@ -154,7 +336,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             list = ProfileOrderView(names: names) { [weak self] from, to in self?.moveProfile(from, to) }
             list?.isDimmed = !Settings.profileShortcuts
         }
-        menu.addItem(viewItem(SwitchRow(title: "Profile Shortcuts", isOn: Settings.profileShortcuts, indent: false) { on in
+        menu.addItem(viewItem(SwitchRow(title: "Profile Shortcuts", isOn: Settings.profileShortcuts) { on in
             Settings.profileShortcuts = on
             list?.isDimmed = !on
             return on
@@ -177,10 +359,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         return item
     }
 
-    private func item(_ title: String, _ action: Selector, indent: Bool = false) -> NSMenuItem {
+    private func item(_ title: String, _ action: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
-        item.indentationLevel = indent ? 1 : 0
         return item
     }
 
@@ -188,7 +369,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     @objc private func about() { showAbout() }
     @objc private func guide() { showGuide() }
-    @objc private func openExtensionSettings() { bridge.showExtensionSettings() }
     @objc private func openFallbackNote() { NSWorkspace.shared.open(AppInfo.repoURL.appending(path: "issues")) }
 
     /// Returns whether tabby now opens at login.
@@ -209,24 +389,101 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 private enum MenuMetrics {
     /// Inset of the selection highlight from the menu's edges.
     static let highlightInset: CGFloat = 5
-    /// Where item text starts; a label's frame sits 2pt left of its text.
+    /// Where item text starts; a label's frame sits 2pt left of its text. No item uses a
+    /// checkmark, so the menu has no checkmark column and titles keep this one position.
     static let titleX: CGFloat = 16
-    /// Extra inset for indentation level 1.
-    static let indent: CGFloat = 12
     /// Right margin, matching key equivalents.
     static let right: CGFloat = 16
     static let rowHeight: CGFloat = 24
 }
 
+/// Status tints: the system green and red, softened and a little dim, so they read as status
+/// rather than alarm.
+enum StatusColor {
+    static let good = NSColor(name: nil) { appearance in
+        appearance.isDark ? NSColor(srgbRed: 0.45, green: 0.74, blue: 0.52, alpha: 0.9)
+            : NSColor(srgbRed: 0.22, green: 0.55, blue: 0.32, alpha: 0.9)
+    }
+    static let bad = NSColor(name: nil) { appearance in
+        appearance.isDark ? NSColor(srgbRed: 0.86, green: 0.47, blue: 0.44, alpha: 0.9)
+            : NSColor(srgbRed: 0.72, green: 0.27, blue: 0.24, alpha: 0.9)
+    }
+}
+
+/// A clickable menu row with a status symbol on the right, lined up with the switches: a soft
+/// green check when all's well, a soft red mark when something needs doing.
+final class StatusMenuRow: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private let isGood: Bool
+    private let onClick: () -> Void
+
+    init(title: String, isGood: Bool, onClick: @escaping () -> Void) {
+        self.isGood = isGood
+        self.onClick = onClick
+        super.init(frame: NSRect(x: 0, y: 0, width: 180, height: MenuMetrics.rowHeight))
+        autoresizingMask = .width
+        label.stringValue = title
+        label.font = .menuFont(ofSize: 0)
+        addSubview(label)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(isGood ? "\(title), on" : title)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The mark is light on the tinted circle (or the highlight's colour on white, when highlighted).
+    private static func symbol(_ good: Bool, mark: NSColor, circle: NSColor) -> NSImage? {
+        NSImage(systemSymbolName: good ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
+                accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold)
+                .applying(.init(paletteColors: [mark, circle])))
+    }
+    private static let mark = NSColor.white.withAlphaComponent(0.92)
+    private static let good = symbol(true, mark: mark, circle: StatusColor.good)
+    private static let bad = symbol(false, mark: mark, circle: StatusColor.bad)
+    private static let selectedGood = symbol(true, mark: .selectedContentBackgroundColor, circle: .selectedMenuItemTextColor)
+    private static let selectedBad = symbol(false, mark: .selectedContentBackgroundColor, circle: .selectedMenuItemTextColor)
+
+    override func layout() {
+        super.layout()
+        let h = label.intrinsicContentSize.height
+        label.frame = NSRect(x: MenuMetrics.titleX - 2, y: (bounds.height - h) / 2,
+                             width: bounds.width - MenuMetrics.titleX - 40, height: h)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let on = enclosingMenuItem?.isHighlighted ?? false
+        if on {
+            NSColor.selectedContentBackgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: MenuMetrics.highlightInset, dy: 0), xRadius: 6, yRadius: 6).fill()
+        }
+        label.textColor = on ? .selectedMenuItemTextColor : .labelColor
+        guard let image = on ? (isGood ? Self.selectedGood : Self.selectedBad) : (isGood ? Self.good : Self.bad) else { return }
+        let size = image.size
+        image.draw(in: NSRect(x: bounds.width - MenuMetrics.right - size.width, y: (bounds.height - size.height) / 2,
+                              width: size.width, height: size.height))
+    }
+
+    override func mouseUp(with event: NSEvent) { onClick() }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick()
+        return true
+    }
+}
+
 /// A menu row that expands or collapses a section in place, like a disclosure triangle.
 /// Clicking a custom-view item doesn't close the menu.
 final class DisclosureRow: NSView {
-    var isExpanded = false {
-        didSet { chevron.image = NSImage(systemSymbolName: isExpanded ? "chevron.down" : "chevron.right",
-                                         accessibilityDescription: nil) }
-    }
+    var isExpanded = false { didSet { setAccessibilityExpanded(isExpanded) } }
+    /// 0 closed … 1 open; turns the chevron from pointing right to pointing down.
+    var progress: CGFloat = 0 { didSet { if progress != oldValue { needsDisplay = true } } }
     private let label = NSTextField(labelWithString: "")
-    private let chevron = NSImageView()
+    private static let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+    /// One image per colour, so turning the chevron doesn't re-render the symbol every frame.
+    private static let plainChevron = chevron?.withSymbolConfiguration(.init(paletteColors: [.secondaryLabelColor]))
+    private static let selectedChevron = chevron?.withSymbolConfiguration(.init(paletteColors: [.selectedMenuItemTextColor]))
     private let onToggle: (Bool) -> Void
 
     init(title: String, onToggle: @escaping (Bool) -> Void) {
@@ -235,9 +492,7 @@ final class DisclosureRow: NSView {
         autoresizingMask = .width
         label.stringValue = title
         label.font = .menuFont(ofSize: 0)
-        chevron.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
         addSubview(label)
-        addSubview(chevron)
         isExpanded = false
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
@@ -250,7 +505,6 @@ final class DisclosureRow: NSView {
         let h = label.intrinsicContentSize.height
         label.frame = NSRect(x: MenuMetrics.titleX - 2, y: (bounds.height - h) / 2,
                              width: bounds.width - MenuMetrics.titleX - 30, height: h)
-        chevron.frame = NSRect(x: bounds.width - MenuMetrics.right - 12, y: (bounds.height - 14) / 2, width: 14, height: 14)
     }
 
     private var highlighted: Bool { enclosingMenuItem?.isHighlighted ?? false }
@@ -263,7 +517,20 @@ final class DisclosureRow: NSView {
             NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
         }
         label.textColor = on ? .selectedMenuItemTextColor : .labelColor
-        chevron.contentTintColor = on ? .selectedMenuItemTextColor : .secondaryLabelColor
+        drawChevron(on ? Self.selectedChevron : Self.plainChevron)
+    }
+
+    /// Drawn rather than a subview, so it can turn freely without being clipped.
+    private func drawChevron(_ symbol: NSImage?) {
+        guard let symbol else { return }
+        let size = symbol.size
+        NSGraphicsContext.saveGraphicsState()
+        let turn = NSAffineTransform()
+        turn.translateX(by: bounds.width - MenuMetrics.right - 5, yBy: bounds.midY)
+        turn.rotate(byDegrees: -90 * progress)
+        turn.concat()
+        symbol.draw(in: NSRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     override func mouseUp(with event: NSEvent) { toggle() }
@@ -286,8 +553,8 @@ final class TrackingSlider: NSSlider {
 }
 
 /// A labelled slider inside the menu, with its current value on the right. With tick marks it
-/// clicks (on a Force Touch trackpad) at each tick; with a `detent` it sticks there and clicks
-/// on arrival.
+/// clicks (on a Force Touch trackpad) at each tick; with a `step` it moves in those steps and
+/// ticks lightly at each; with a `detent` it sticks there and clicks on arrival.
 final class SliderRow: NSView {
     private let title = NSTextField(labelWithString: "")
     private let value = NSTextField(labelWithString: "")
@@ -296,6 +563,7 @@ final class SliderRow: NSView {
     private let onChange: (Double) -> Void
     private let topInset: CGFloat
     private let detent: Double?
+    private let step: Double?
     private var lastValue: Double
     private var atDetent: Bool
 
@@ -304,10 +572,12 @@ final class SliderRow: NSView {
     private static let catchRadius = 0.03, releaseRadius = 0.07
 
     init(title: String, range: ClosedRange<Double>, value initial: Double, ticks: Int, topInset: CGFloat = 0,
-         detent: Double? = nil, format: @escaping (Double) -> String, onChange: @escaping (Double) -> Void) {
+         step: Double? = nil, detent: Double? = nil, format: @escaping (Double) -> String,
+         onChange: @escaping (Double) -> Void) {
         self.format = format
         self.onChange = onChange
         self.topInset = topInset
+        self.step = step
         self.detent = detent
         lastValue = initial
         atDetent = detent == initial
@@ -340,7 +610,7 @@ final class SliderRow: NSView {
 
     override func layout() {
         super.layout()
-        let x = MenuMetrics.titleX + MenuMetrics.indent, right = MenuMetrics.right
+        let x = MenuMetrics.titleX, right = MenuMetrics.right
         let h = title.intrinsicContentSize.height
         let top = 4 + topInset
         title.frame = NSRect(x: x - 2, y: top, width: bounds.width - x - right - 50, height: h)
@@ -350,10 +620,12 @@ final class SliderRow: NSView {
 
     @objc private func changed() {
         var v = slider.doubleValue
+        if let step { v = (v / step).rounded() * step }
+        var clicked = false
         if let detent {
             let distance = abs(v - detent)
             if atDetent ? distance < Self.releaseRadius : distance < Self.catchRadius {
-                if !atDetent { Self.click() }
+                if !atDetent { Self.click(); clicked = true }
                 atDetent = true
                 v = detent
                 slider.doubleValue = v
@@ -362,8 +634,10 @@ final class SliderRow: NSView {
             }
         } else if slider.allowsTickMarkValuesOnly, v != lastValue {
             Self.click()
+            clicked = true
         }
-        guard v != lastValue else { return }
+        guard abs(v - lastValue) > 1e-9 else { return }
+        if step != nil, !clicked { Self.tick() }
         lastValue = v
         value.stringValue = format(v)
         onChange(v)
@@ -371,6 +645,11 @@ final class SliderRow: NSView {
 
     private static func click() {
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
+
+    /// The lightest pattern AppKit offers, for fine steps.
+    private static func tick() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
     }
 }
 
@@ -380,11 +659,9 @@ final class SwitchRow: NSView {
     private let toggle = MenuSwitch()
     /// Applies the change and returns the resulting state.
     private let onChange: (Bool) -> Bool
-    private let indented: Bool
 
-    init(title: String, isOn: Bool, indent: Bool = true, onChange: @escaping (Bool) -> Bool) {
+    init(title: String, isOn: Bool, onChange: @escaping (Bool) -> Bool) {
         self.onChange = onChange
-        self.indented = indent
         super.init(frame: NSRect(x: 0, y: 0, width: 240, height: MenuMetrics.rowHeight + 4))
         autoresizingMask = .width
         self.title.stringValue = title
@@ -400,7 +677,7 @@ final class SwitchRow: NSView {
 
     override func layout() {
         super.layout()
-        let x = MenuMetrics.titleX + (indented ? MenuMetrics.indent : 0)
+        let x = MenuMetrics.titleX
         let h = title.intrinsicContentSize.height
         title.frame = NSRect(x: x - 2, y: (bounds.height - h) / 2, width: bounds.width - x - 60, height: h)
         let size = toggle.intrinsicContentSize

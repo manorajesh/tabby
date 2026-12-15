@@ -308,7 +308,7 @@ enum Glass {
     }
 }
 
-private extension NSAppearance {
+extension NSAppearance {
     var isDark: Bool { bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
 }
 

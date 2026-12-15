@@ -36,8 +36,8 @@
   The shortcuts apply only while Safari is in front.
 - **Closing a tab** takes you back to the tab you were on before it, not the one next to it.
 - Under the cat in the menu bar, open **Settings** to choose how many tabs to show (2 to 16,
-  default 5). Drag **Switcher size** for a live preview with sample tabs. The switcher wraps
-  into rows to fit your window.
+  default 5) and how big the switcher is. While you drag either slider, a live preview with sample
+  tabs shows the result. The switcher wraps into rows to fit your window.
 
 tabby is a native menu bar app that uses about 20 MB of memory and no CPU while idle (see
 [Performance](#performance)). It needs no Accessibility or Input Monitoring permission.

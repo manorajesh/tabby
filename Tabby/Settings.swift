@@ -40,7 +40,7 @@ enum Settings {
             return v == 0 ? 1 : min(max(v, overlayScaleRange.lowerBound), overlayScaleRange.upperBound)
         }
         set {
-            let v = min(max((newValue * 20).rounded() / 20, overlayScaleRange.lowerBound), overlayScaleRange.upperBound)
+            let v = min(max((newValue * 100).rounded() / 100, overlayScaleRange.lowerBound), overlayScaleRange.upperBound)
             guard v != overlayScale else { return }
             UserDefaults.standard.set(v, forKey: "overlayScale")
             NotificationCenter.default.post(name: changed, object: nil)
