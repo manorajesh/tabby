@@ -42,7 +42,7 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         LSApplicationCategoryType: public.app-category.productivity
         NSAppleEventsUsageDescription: tabby switches Safari tabs directly, which is faster.
-        NSHumanReadableCopyright: "© 2026 manorajesh. MIT License."
+        NSHumanReadableCopyright: "© 2026 Mano Rajesh. MIT License."
         TabbyCommit: TABBY_COMMIT
         TabbyBuildDate: TABBY_BUILD_DATE
     entitlements:

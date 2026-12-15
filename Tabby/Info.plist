@@ -29,7 +29,7 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>tabby switches Safari tabs directly, which is faster.</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>© 2026 manorajesh. MIT License.</string>
+	<string>© 2026 Mano Rajesh. MIT License.</string>
 	<key>TabbyBuildDate</key>
 	<string>TABBY_BUILD_DATE</string>
 	<key>TabbyCommit</key>
