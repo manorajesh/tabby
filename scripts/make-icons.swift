@@ -1,5 +1,5 @@
-// Builds every Tabby icon from a vector redraw of the cat sketch (Art/tabby-cat-source.png is
-// only the reference it was traced from). Run from the repo root: swift scripts/make-icons.swift
+// Builds every Tabby icon (app, menu bar, Safari extension, README) from one vector drawing of
+// the cat. Run from the repo root: swift scripts/make-icons.swift
 import AppKit
 
 let fm = FileManager.default
@@ -38,6 +38,17 @@ enum Cat {
         return r.insetBy(dx: -lineWidth / 2, dy: -lineWidth / 2)
     }()
 
+    /// What the eye reads as the cat's centre: the point between its eyes (the left whiskers
+    /// reach further than the right ones, so the plain bounding box sits too far right).
+    static let visualCentreX: CGFloat = (dots[0].0.x + dots[1].0.x) / 2
+
+    /// The ink bounds widened to be symmetric about `visualCentreX`. Everything fits and centres
+    /// this rect, so the cat looks centred and still never touches the edge.
+    static let frame: CGRect = {
+        let half = max(visualCentreX - bounds.minX, bounds.maxX - visualCentreX)
+        return CGRect(x: visualCentreX - half, y: bounds.minY, width: 2 * half, height: bounds.height)
+    }()
+
     /// One stroke as path segments: straight runs joined by quadratic bends at each corner.
     enum Segment { case move(CGPoint), line(CGPoint), quad(CGPoint, CGPoint) }
     static func segments(_ pts: [CGPoint]) -> [Segment] {
@@ -58,8 +69,8 @@ enum Cat {
 
     /// Draws into `ctx` (y-up), fitting the ink bounds into `box`.
     static func draw(in ctx: CGContext, box: CGRect, color: CGColor, widthScale: CGFloat = 1) {
-        let s = min(box.width / bounds.width, box.height / bounds.height)
-        let ox = box.midX - bounds.midX * s, oy = box.midY + bounds.midY * s
+        let s = min(box.width / frame.width, box.height / frame.height)
+        let ox = box.midX - frame.midX * s, oy = box.midY + frame.midY * s
         func map(_ q: CGPoint) -> CGPoint { CGPoint(x: ox + q.x * s, y: oy - q.y * s) }
         ctx.saveGState()
         ctx.setStrokeColor(color); ctx.setFillColor(color)
@@ -84,8 +95,8 @@ enum Cat {
 
     /// The same drawing as an SVG document, fitted into `box` of a `canvas`-sized view (y down).
     static func svg(canvas: CGFloat, box: CGRect) -> String {
-        let s = min(box.width / bounds.width, box.height / bounds.height)
-        let ox = box.midX - bounds.midX * s, oy = box.midY - bounds.midY * s
+        let s = min(box.width / frame.width, box.height / frame.height)
+        let ox = box.midX - frame.midX * s, oy = box.midY - frame.midY * s
         func f(_ v: CGFloat) -> String { String(format: "%.2f", v) }
         func pt(_ q: CGPoint) -> String { "\(f(ox + q.x * s)) \(f(oy + q.y * s))" }
         var d = ""
@@ -135,39 +146,40 @@ func write(_ rep: NSBitmapImageRep, _ path: String) {
 /// A box of `widthFraction` of the canvas, centred, with the drawing's aspect ratio.
 func centredBox(canvas: CGFloat, widthFraction: CGFloat) -> CGRect {
     let w = canvas * widthFraction
-    let h = w * Cat.bounds.height / Cat.bounds.width
+    let h = w * Cat.frame.height / Cat.frame.width
     return CGRect(x: (canvas - w) / 2, y: (canvas - h) / 2, width: w, height: h)
 }
 
-// MARK: 1. Icon Composer document: white fill + the cat as a vector glass layer.
+// MARK: 1. Icon Composer document: the cat as a vector glass layer, blue on cream.
+// Every appearance uses the same colours so the app, the extension and the README all match.
+
+let cream = "srgb:0.98039,0.94510,0.90196,1.00000"   // #FAF1E6
+let blue = "srgb:0.13333,0.34902,0.72941,1.00000"    // #2259BA
 
 let iconDir = "Tabby/AppIcon.icon"
 try? fm.removeItem(atPath: "\(iconDir)/Assets")
 try! fm.createDirectory(atPath: "\(iconDir)/Assets", withIntermediateDirectories: true)
-try! Cat.svg(canvas: 1024, box: centredBox(canvas: 1024, widthFraction: 0.6))
+try! Cat.svg(canvas: 1024, box: centredBox(canvas: 1024, widthFraction: 0.64))
     .write(toFile: "\(iconDir)/Assets/cat.svg", atomically: true, encoding: .utf8)
+// Dark mode replaces the document's fill with its own dark backdrop; a full-bleed layer keeps it cream.
+try! """
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><rect width="1024" height="1024" fill="#000"/></svg>
+
+""".write(toFile: "\(iconDir)/Assets/background.svg", atomically: true, encoding: .utf8)
 try! """
 {
   "fill" : {
-    "automatic-gradient" : "extended-gray:1.00000,1.00000"
+    "solid" : "\(cream)"
   },
   "groups" : [
     {
       "layers" : [
         {
+          "fill" : {
+            "solid" : "\(blue)"
+          },
           "fill-specializations" : [
-            {
-              "appearance" : "dark",
-              "value" : {
-                "solid" : "extended-gray:1.00000,1.00000"
-              }
-            },
-            {
-              "appearance" : "tinted",
-              "value" : {
-                "solid" : "extended-gray:1.00000,1.00000"
-              }
-            }
+            { "appearance" : "dark", "value" : { "solid" : "\(blue)" } }
           ],
           "image-name" : "cat.svg",
           "name" : "cat"
@@ -175,11 +187,35 @@ try! """
       ],
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 0.5
+        "opacity" : 0.35
       },
       "translucency" : {
-        "enabled" : true,
-        "value" : 0.4
+        "enabled" : false,
+        "value" : 0.5
+      }
+    },
+    {
+      "layers" : [
+        {
+          "fill" : {
+            "solid" : "\(cream)"
+          },
+          "fill-specializations" : [
+            { "appearance" : "dark", "value" : { "solid" : "\(cream)" } }
+          ],
+          "image-name" : "background.svg",
+          "name" : "background"
+        }
+      ],
+      "lighting" : "individual",
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0.5
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
       }
     }
   ],
@@ -195,6 +231,7 @@ try! """
 // The ink is fitted inside a padded box so nothing touches the canvas edge.
 
 let menuDir = "Tabby/Assets.xcassets/MenuBarIcon.imageset"
+try? fm.removeItem(atPath: "\(menuDir)/menubar@3x.png")
 for scale in [1, 2] {
     let s = CGFloat(scale)
     let rep = render(CGSize(width: 22 * s, height: 16 * s)) { ctx in
@@ -234,3 +271,14 @@ for size in [48, 96, 128, 256, 512] {
     try! p.run(); p.waitUntilExit()
 }
 print("wrote extension icons")
+
+// MARK: 4. The README's copy of the icon.
+
+let readme = Process()
+readme.executableURL = URL(fileURLWithPath: ictool)
+readme.arguments = [iconDir, "--export-image", "--output-file", "docs/icon.png",
+                    "--platform", "macOS", "--rendition", "Default",
+                    "--width", "256", "--height", "256", "--scale", "1"]
+try! fm.createDirectory(atPath: "docs", withIntermediateDirectories: true)
+try! readme.run(); readme.waitUntilExit()
+print("wrote docs/icon.png")
