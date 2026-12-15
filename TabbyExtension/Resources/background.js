@@ -313,6 +313,18 @@ async function onAppMessage(message) {
         } catch (e) {
             console.warn("tabby: activate failed", e);
         }
+    } else if (name === "newWindow") {
+        // Control-<n> in tabby: a window for this profile, where the current window is.
+        if (!profile) await send({ type: "hello" }); // learn this instance's profile
+        if (!info.profile || info.profile !== profile) return;
+        const bounds = {};
+        for (const k of ["left", "top", "width", "height"]) if (Number.isFinite(Number(info[k]))) bounds[k] = Number(info[k]);
+        try {
+            await browser.windows.create({ focused: true, ...bounds });
+        } catch (e) {
+            send({ type: "log", text: `create with bounds failed: ${e}` });
+            try { await browser.windows.create({}); } catch (e2) { send({ type: "log", text: `create failed: ${e2}` }); }
+        }
     } else if (name === "capture") {
         if (focusedWindowId !== WINDOW_NONE) capture(focusedWindowId, null);
     } else if (name === "resync") {

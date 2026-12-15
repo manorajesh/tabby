@@ -14,7 +14,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = TabStore()
     private let bridge = SafariBridge()
     private lazy var controller = SwitchController(store: store, bridge: bridge)
-    private lazy var keys = KeyTap { [weak self] action in self?.controller.handle(action) }
+    private lazy var profiles = ProfileSwitcher(store: store, bridge: bridge)
+    private lazy var keys = KeyTap { [weak self] action in
+        if case .profile(let number) = action { self?.profiles.switchTo(number: number) }
+        else { self?.controller.handle(action) }
+    }
     private var statusItem: NSStatusItem?
     private var isReady = false
     private var onboarding: OnboardingWindow?
@@ -39,6 +43,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setUpStatusItem()
         registerLoginItemOnFirstLaunch()
         showOnboardingOnFirstLaunch()
+    }
+
+    /// No Safari window stays hidden after tabby quits.
+    func applicationWillTerminate(_ notification: Notification) {
+        profiles.restoreHiddenWindows()
     }
 
     /// Opening Tabby again while it runs (from Finder or Spotlight) brings up the setup guide.
@@ -93,6 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = Self.menuBarIcon(warning: Glass.isFallback)
         let menu = StatusMenu(bridge: bridge, isReady: { [weak self] in self?.isReady ?? false },
+                              profiles: { [weak self] in
+                                  self?.profiles.profiles.map { $0.name ?? "unnamed" } ?? [] },
+                              moveProfile: { [weak self] in self?.profiles.moveProfile(from: $0, to: $1) },
                               showGuide: { [weak self] in self?.showOnboarding() },
                               showAbout: { AppInfo.showAboutPanel() })
         item.menu = menu.menu

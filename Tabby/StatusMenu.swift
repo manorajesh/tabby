@@ -8,6 +8,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     private let bridge: SafariBridge
     private let isReady: () -> Bool
+    private let profileNames: () -> [String]
+    private let moveProfile: (Int, Int) -> Void
     private let showGuide: () -> Void
     private let showAbout: () -> Void
     private var settingsItems: [NSMenuItem] = []
@@ -15,10 +17,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         self?.setSettingsExpanded(expanded)
     }
 
-    init(bridge: SafariBridge, isReady: @escaping () -> Bool,
+    init(bridge: SafariBridge, isReady: @escaping () -> Bool, profiles: @escaping () -> [String],
+         moveProfile: @escaping (Int, Int) -> Void,
          showGuide: @escaping () -> Void, showAbout: @escaping () -> Void) {
         self.bridge = bridge
         self.isReady = isReady
+        self.profileNames = profiles
+        self.moveProfile = moveProfile
         self.showGuide = showGuide
         self.showAbout = showAbout
         super.init()
@@ -98,9 +103,30 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let size = SliderRow(
             title: "Switcher size", range: Settings.overlayScaleRange, value: Settings.overlayScale, ticks: 0,
             detent: 1, format: { "\(Int(($0 * 100).rounded()))%" }, onChange: { Settings.overlayScale = $0 })
+        let names = profileNames()
+        let profiles = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
+        profiles.indentationLevel = 1
+        func shortcuts(_ names: [String]) -> String {
+            names.isEmpty ? "None found yet"
+                : names.prefix(9).enumerated().map { "⌃\($0.offset + 1) \($0.element)" }.joined(separator: "   ")
+        }
+        profiles.subtitle = shortcuts(names)
+        // Reordering, in a submenu so the menu stays short.
+        if names.count > 1 {
+            let order = NSMenu()
+            order.autoenablesItems = false
+            order.addItem(viewItem(ProfileOrderView(names: Array(names.prefix(9))) { [weak self, weak profiles] from, to in
+                self?.moveProfile(from, to)
+                profiles?.subtitle = shortcuts(self?.profileNames() ?? [])
+            }))
+            profiles.submenu = order
+        } else {
+            profiles.isEnabled = false
+        }
         return [
             viewItem(history),
             viewItem(size),
+            profiles,
             item(enabled ? "Safari Extension: On" : "Turn On Safari Extension…", #selector(openExtensionSettings),
                  indent: true),
             viewItem(SwitchRow(title: "Launch at Login", isOn: SMAppService.mainApp.status == .enabled,
@@ -391,3 +417,78 @@ final class MenuSwitch: NSControl {
         return true
     }
 }
+
+/// Profiles in shortcut order (⌃1, ⌃2, …), each with buttons to move it up or down. Clicks don't
+/// close the menu, so a profile can be moved several places at once.
+final class ProfileOrderView: NSView {
+    private var names: [String]
+    private let onMove: (Int, Int) -> Void
+    private var rows: [(key: NSTextField, name: NSTextField, up: NSButton, down: NSButton)] = []
+    private static let rowHeight: CGFloat = 26
+
+    init(names: [String], onMove: @escaping (Int, Int) -> Void) {
+        self.names = names
+        self.onMove = onMove
+        super.init(frame: NSRect(x: 0, y: 0, width: 200, height: CGFloat(names.count) * Self.rowHeight + 8))
+        for i in names.indices {
+            let key = NSTextField(labelWithString: "⌃\(i + 1)")
+            key.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            key.textColor = .secondaryLabelColor
+            let name = NSTextField(labelWithString: "")
+            name.font = .menuFont(ofSize: 0)
+            name.lineBreakMode = .byTruncatingTail
+            let up = button("chevron.up", "Move up", #selector(shiftUp(_:)), tag: i)
+            let down = button("chevron.down", "Move down", #selector(shiftDown(_:)), tag: i)
+            [key, name, up, down].forEach(addSubview)
+            rows.append((key, name, up, down))
+        }
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    private func button(_ symbol: String, _ label: String, _ action: Selector, tag: Int) -> NSButton {
+        let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
+        b.isBordered = false
+        b.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+        b.contentTintColor = .secondaryLabelColor
+        b.tag = tag
+        return b
+    }
+
+    private func refresh() {
+        for (i, row) in rows.enumerated() {
+            row.name.stringValue = names[i]
+            row.up.isEnabled = i > 0
+            row.down.isEnabled = i < names.count - 1
+            row.up.setAccessibilityLabel("Move \(names[i]) up")
+            row.down.setAccessibilityLabel("Move \(names[i]) down")
+        }
+    }
+
+    @objc private func shiftUp(_ sender: NSButton) { move(sender.tag, by: -1) }
+    @objc private func shiftDown(_ sender: NSButton) { move(sender.tag, by: 1) }
+
+    private func move(_ i: Int, by step: Int) {
+        let j = i + step
+        guard names.indices.contains(i), names.indices.contains(j) else { return }
+        names.swapAt(i, j)
+        onMove(i, j)
+        refresh()
+    }
+
+    override func layout() {
+        super.layout()
+        let x = MenuMetrics.titleX
+        for (i, row) in rows.enumerated() {
+            let y = 4 + CGFloat(i) * Self.rowHeight
+            let h = row.name.intrinsicContentSize.height
+            row.key.frame = NSRect(x: x - 2, y: y + (Self.rowHeight - h) / 2, width: 30, height: h)
+            row.down.frame = NSRect(x: bounds.width - MenuMetrics.right - 20, y: y + 3, width: 20, height: 20)
+            row.up.frame = NSRect(x: row.down.frame.minX - 24, y: y + 3, width: 20, height: 20)
+            row.name.frame = NSRect(x: x + 30, y: y + (Self.rowHeight - h) / 2, width: row.up.frame.minX - x - 36, height: h)
+        }
+    }
+}
+

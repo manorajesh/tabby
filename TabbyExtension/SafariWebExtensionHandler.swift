@@ -20,6 +20,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         case "thumb": writeThumb(message, profile: profile)
         case "drop": dropThumbs(message["tabIds"] as? [Int] ?? [], profile: profile)
         case "reset": resetThumbs(profile: profile)
+        case "log": log.info("extension [\(profile, privacy: .public)]: \(message["text"] as? String ?? "", privacy: .public)")
         default: break
         }
 

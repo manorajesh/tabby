@@ -12,12 +12,15 @@ final class KeyTap {
         case tabReleased
         case commit
         case cancel
+        /// Control-1…9: switch to that Safari profile.
+        case profile(Int)
     }
 
     private let onAction: (Action) -> Void
     private var handler: EventHandlerRef?
     private var tabRefs: [EventHotKeyRef] = []
     private var escapeRef: EventHotKeyRef?
+    private var profileRefs: [EventHotKeyRef] = []
     private var modifierPoll: DispatchSourceTimer?
     private var repeatTimer: Timer?
 
@@ -26,7 +29,12 @@ final class KeyTap {
     private var ready = false
 
     private static let signature: OSType = 0x5442_4259 // 'TBBY'
-    private enum ID: UInt32 { case tab = 1, shiftTab, escape }
+    private enum ID: UInt32 {
+        case tab = 1, shiftTab, escape
+        case profile1 = 11, profile2, profile3, profile4, profile5, profile6, profile7, profile8, profile9
+    }
+    private static let digitKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
+                                    kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
 
     init(onAction: @escaping (Action) -> Void) {
         self.onAction = onAction
@@ -85,6 +93,14 @@ final class KeyTap {
             tabRefs.forEach { UnregisterEventHotKey($0) }
             tabRefs = []
         }
+        if want, profileRefs.isEmpty {
+            profileRefs = Self.digitKeys.enumerated().compactMap { i, key in
+                register(key, controlKey, ID(rawValue: ID.profile1.rawValue + UInt32(i))!)
+            }
+        } else if !want, !profileRefs.isEmpty {
+            profileRefs.forEach { UnregisterEventHotKey($0) }
+            profileRefs = []
+        }
     }
 
     private func hotKey(_ id: ID?, pressed: Bool) {
@@ -107,6 +123,11 @@ final class KeyTap {
             end()
             onAction(.cancel)
         case (.escape, false):
+            break
+        case (_, true) where id.rawValue >= ID.profile1.rawValue:
+            guard !inSession else { return }
+            onAction(.profile(Int(id.rawValue - ID.profile1.rawValue) + 1))
+        default:
             break
         }
     }

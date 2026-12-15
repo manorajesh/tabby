@@ -202,7 +202,7 @@ final class SafariBridge {
         return send(Self.set(Self.property("cTab", of: Self.frontWindow), to: tab)) != nil
     }
 
-    private func send(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
+    func send(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
         guard automationAllowed != false else { return nil }
         do {
             let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 1)
@@ -215,11 +215,11 @@ final class SafariBridge {
         }
     }
 
-    private static func code(_ s: String) -> FourCharCode {
+    static func code(_ s: String) -> FourCharCode {
         s.utf8.reduce(0) { ($0 << 8) | FourCharCode($1) }
     }
 
-    private static func specifier(_ want: String, form: String, data: NSAppleEventDescriptor,
+    static func specifier(_ want: String, form: String, data: NSAppleEventDescriptor,
                                   in container: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         let spec = NSAppleEventDescriptor.record().coerce(toDescriptorType: typeObjectSpecifier)!
         spec.setDescriptor(NSAppleEventDescriptor(typeCode: code(want)), forKeyword: AEKeyword(keyAEDesiredClass))
@@ -236,23 +236,23 @@ final class SafariBridge {
         specifier("bTab", form: "indx", data: NSAppleEventDescriptor(int32: Int32(index)), in: window)
     }
 
-    private static func property(_ name: String, of object: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+    static func property(_ name: String, of object: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         specifier("prop", form: "prop", data: NSAppleEventDescriptor(typeCode: code(name)), in: object)
     }
 
-    private static func event(_ eventClass: String, _ id: String) -> NSAppleEventDescriptor {
+    static func event(_ eventClass: String, _ id: String) -> NSAppleEventDescriptor {
         NSAppleEventDescriptor(eventClass: code(eventClass), eventID: code(id),
                                targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: bundleID),
                                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
     }
 
-    private static func get(_ object: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+    static func get(_ object: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         let e = event("core", "getd")
         e.setParam(object, forKeyword: keyDirectObject)
         return e
     }
 
-    private static func set(_ object: NSAppleEventDescriptor, to value: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+    static func set(_ object: NSAppleEventDescriptor, to value: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         let e = event("core", "setd")
         e.setParam(object, forKeyword: keyDirectObject)
         e.setParam(value, forKeyword: code("data"))
