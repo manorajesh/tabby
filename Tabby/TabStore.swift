@@ -57,6 +57,10 @@ final class TabStore {
     }
 
     /// Decodes new or changed thumbnails for tabs that are in some window's top list; drops the rest.
+    /// Whether the extension has ever sent a tab preview, which needs website access.
+    static var hasReceivedPreview: Bool { UserDefaults.standard.bool(forKey: previewKey) }
+    private static let previewKey = "hasReceivedPreview"
+
     func reloadThumbs() {
         var wanted = Set<String>()
         for state in profiles.values {
@@ -74,6 +78,9 @@ final class TabStore {
                 if let cached = thumbs[name], cached.date >= date { continue }
                 if let image = Self.decode(url) { thumbs[name] = (date, image) }
             }
+        }
+        if !thumbs.isEmpty, !Self.hasReceivedPreview {
+            UserDefaults.standard.set(true, forKey: Self.previewKey)
         }
         onChange?()
     }

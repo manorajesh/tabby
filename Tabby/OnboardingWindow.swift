@@ -1,0 +1,309 @@
+import AppKit
+import ServiceManagement
+
+/// The first-launch guide: turns on the Safari extension, website access and Safari control,
+/// one step at a time, with each permission's live state. Also reachable from the menu bar.
+final class OnboardingWindow: NSWindowController, NSWindowDelegate {
+    private enum Step: Int, CaseIterable { case welcome, safariExtension, safariControl, done }
+
+    private let bridge: SafariBridge
+    private let onClose: () -> Void
+    private var step = Step.welcome
+    private var refreshTimer: Timer?
+    private var automation = SafariBridge.AutomationState.notAsked
+
+    private let body = NSStackView()
+    private let backButton = NSButton(title: "Back", target: nil, action: nil)
+    private let nextButton = NSButton(title: "Continue", target: nil, action: nil)
+    private let dots = NSStackView()
+
+    init(bridge: SafariBridge, onClose: @escaping () -> Void) {
+        self.bridge = bridge
+        self.onClose = onClose
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 470),
+                              styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        super.init(window: window)
+        window.delegate = self
+        buildFrame()
+        show(.welcome)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func present() {
+        window?.center()
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
+        startRefreshing()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        onClose()
+    }
+
+    // MARK: Layout
+
+    private func buildFrame() {
+        guard let content = window?.contentView else { return }
+        body.orientation = .vertical
+        body.alignment = .centerX
+        body.spacing = 14
+        body.translatesAutoresizingMaskIntoConstraints = false
+
+        backButton.target = self
+        backButton.action = #selector(back)
+        backButton.bezelStyle = .push
+        nextButton.target = self
+        nextButton.action = #selector(next)
+        nextButton.bezelStyle = .push
+        nextButton.keyEquivalent = "\r"
+
+        dots.orientation = .horizontal
+        dots.spacing = 6
+        let footer = NSStackView(views: [backButton, NSView(), dots, NSView(), nextButton])
+        footer.distribution = .fill
+        footer.translatesAutoresizingMaskIntoConstraints = false
+
+        content.addSubview(body)
+        content.addSubview(footer)
+        NSLayoutConstraint.activate([
+            body.topAnchor.constraint(equalTo: content.topAnchor, constant: 40),
+            body.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 44),
+            body.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -44),
+            footer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            footer.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
+            backButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 90),
+            nextButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 90),
+        ])
+    }
+
+    private func show(_ newStep: Step) {
+        step = newStep
+        body.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        switch step {
+        case .welcome: welcomePage()
+        case .safariExtension: extensionPage()
+        case .safariControl: controlPage()
+        case .done: donePage()
+        }
+        backButton.isHidden = step == .welcome
+        nextButton.title = step == .done ? "Done" : "Continue"
+        dots.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for s in Step.allCases {
+            let dot = NSView()
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = 3.5
+            dot.layer?.backgroundColor = (s == step ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor).cgColor
+            dot.widthAnchor.constraint(equalToConstant: 7).isActive = true
+            dot.heightAnchor.constraint(equalToConstant: 7).isActive = true
+            dots.addArrangedSubview(dot)
+        }
+        refresh()
+    }
+
+    @objc private func back() {
+        if let prev = Step(rawValue: step.rawValue - 1) { show(prev) }
+    }
+
+    @objc private func next() {
+        if let following = Step(rawValue: step.rawValue + 1) { show(following) } else { close() }
+    }
+
+    // MARK: Pages
+
+    private func welcomePage() {
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.widthAnchor.constraint(equalToConstant: 112).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 112).isActive = true
+        body.addArrangedSubview(icon)
+        body.addArrangedSubview(title("Welcome to Tabby"))
+        body.addArrangedSubview(text(
+            "Tabby brings Arc-style recent-tab switching to Safari. Tap Control-Tab to jump back to "
+            + "your last tab, or hold Control and keep pressing Tab to pick from your five most recent tabs."))
+        body.addArrangedSubview(text("Setup takes about a minute.", secondary: true))
+    }
+
+    private let extensionRow = StatusRow()
+    private let previewsRow = StatusRow()
+
+    private func extensionPage() {
+        body.addArrangedSubview(symbol("puzzlepiece.extension"))
+        body.addArrangedSubview(title("Turn on the Safari extension"))
+        body.addArrangedSubview(text(
+            "Tabby's extension keeps track of your recent tabs and their previews. It never leaves your Mac."))
+        body.addArrangedSubview(steps([
+            "Click Open Safari Settings.",
+            "Tick the box next to Tabby.",
+            "Click Edit Websites… and set Tabby to Allow, so it can show tab previews.",
+        ]))
+        body.addArrangedSubview(button("Open Safari Settings", #selector(openExtensionSettings)))
+        body.addArrangedSubview(rows([extensionRow, previewsRow]))
+        body.addArrangedSubview(text(
+            "Don't see Tabby in the list? In Safari Settings → Advanced, turn on “Show features for web "
+            + "developers”, then turn on Developer → “Allow unsigned extensions”.", secondary: true, small: true))
+    }
+
+    private let controlRow = StatusRow()
+    private lazy var controlButton = button("Allow Safari Control", #selector(askAutomation))
+
+    private func controlPage() {
+        body.addArrangedSubview(symbol("bolt.fill"))
+        body.addArrangedSubview(title("Let Tabby switch tabs instantly"))
+        body.addArrangedSubview(text(
+            "Tabby switches tabs fastest by asking Safari directly. macOS will ask you once. "
+            + "Without it, Tabby still works, just a little slower."))
+        body.addArrangedSubview(controlButton)
+        body.addArrangedSubview(rows([controlRow]))
+    }
+
+    private func donePage() {
+        body.addArrangedSubview(symbol("checkmark.circle"))
+        body.addArrangedSubview(title("You're all set"))
+        body.addArrangedSubview(text(
+            "In Safari, hold Control and press Tab. Press Tab again to move along, Shift-Tab to go back, "
+            + "and let go of Control to switch. Esc cancels."))
+        let login = NSButton(checkboxWithTitle: "Open Tabby at login", target: self, action: #selector(toggleLogin(_:)))
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        body.addArrangedSubview(login)
+        body.addArrangedSubview(text("Tabby lives in the menu bar. This guide is there too.", secondary: true))
+    }
+
+    // MARK: Actions and live state
+
+    @objc private func openExtensionSettings() { bridge.showExtensionSettings() }
+
+    @objc private func askAutomation() {
+        if automation == .denied {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+        bridge.automationState(ask: true) { [weak self] state in
+            self?.automation = state
+            self?.refresh()
+        }
+    }
+
+    @objc private func toggleLogin(_ sender: NSButton) {
+        let service = SMAppService.mainApp
+        do {
+            if sender.state == .on { try service.register() } else { try service.unregister() }
+        } catch {
+            log.error("login item: \(error.localizedDescription, privacy: .public)")
+        }
+        sender.state = service.status == .enabled ? .on : .off
+    }
+
+    private func startRefreshing() {
+        refreshTimer?.invalidate()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.bridge.refreshExtensionState()
+            self?.bridge.automationState(ask: false) { state in
+                self?.automation = state
+                self?.refresh()
+            }
+        }
+    }
+
+    private func refresh() {
+        let on = bridge.extensionEnabled
+        extensionRow.set(on, on ? "Extension is on" : "Extension is off")
+        let previews = TabStore.hasReceivedPreview
+        previewsRow.set(previews, previews ? "Tab previews are working"
+                        : on ? "Waiting for a tab preview: allow websites, then switch tabs in Safari"
+                        : "Tab previews need website access")
+        switch automation {
+        case .allowed: controlRow.set(true, "Tabby can control Safari")
+        case .denied: controlRow.set(false, "Not allowed. Turn on Safari under Tabby in Automation settings.")
+        case .notAsked: controlRow.set(false, "Not allowed yet")
+        }
+        controlButton.title = automation == .denied ? "Open Automation Settings" : "Allow Safari Control"
+        controlButton.isEnabled = automation != .allowed
+    }
+
+    // MARK: Building blocks
+
+    private func title(_ string: String) -> NSTextField {
+        let label = NSTextField(labelWithString: string)
+        label.font = .systemFont(ofSize: 22, weight: .bold)
+        return label
+    }
+
+    private func text(_ string: String, secondary: Bool = false, small: Bool = false) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: string)
+        label.alignment = .center
+        label.font = .systemFont(ofSize: small ? NSFont.smallSystemFontSize : NSFont.systemFontSize)
+        label.textColor = secondary ? .secondaryLabelColor : .labelColor
+        label.preferredMaxLayoutWidth = 430
+        return label
+    }
+
+    private func symbol(_ name: String) -> NSImageView {
+        let view = NSImageView(image: NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage())
+        view.symbolConfiguration = .init(pointSize: 40, weight: .regular)
+        view.contentTintColor = .controlAccentColor
+        return view
+    }
+
+    private func steps(_ lines: [String]) -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        for (i, line) in lines.enumerated() {
+            let label = NSTextField(wrappingLabelWithString: "\(i + 1).  \(line)")
+            label.preferredMaxLayoutWidth = 400
+            stack.addArrangedSubview(label)
+        }
+        return stack
+    }
+
+    private func rows(_ rows: [StatusRow]) -> NSView {
+        let stack = NSStackView(views: rows)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        return stack
+    }
+
+    private func button(_ title: String, _ action: Selector) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        button.bezelStyle = .push
+        button.controlSize = .large
+        return button
+    }
+}
+
+/// A check or empty circle with a line of text.
+private final class StatusRow: NSStackView {
+    private let icon = NSImageView()
+    private let label = NSTextField(wrappingLabelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .firstBaseline
+        spacing = 6
+        label.preferredMaxLayoutWidth = 380
+        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize + 1)
+        addArrangedSubview(icon)
+        addArrangedSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ ok: Bool, _ text: String) {
+        icon.image = NSImage(systemSymbolName: ok ? "checkmark.circle.fill" : "circle", accessibilityDescription: nil)
+        icon.contentTintColor = ok ? .systemGreen : .tertiaryLabelColor
+        label.stringValue = text
+        label.textColor = ok ? .labelColor : .secondaryLabelColor
+    }
+}

@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var keys = KeyTap { [weak self] action in self?.controller.handle(action) }
     private var statusItem: NSStatusItem?
     private var isReady = false
+    private var onboarding: OnboardingWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Tabby has no windows but must keep listening for Control-Tab.
@@ -36,6 +37,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         setUpStatusItem()
         registerLoginItemOnFirstLaunch()
+        showOnboardingOnFirstLaunch()
+    }
+
+    /// Opening Tabby again while it runs (from Finder or Spotlight) brings up the setup guide.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showOnboarding()
+        return false
+    }
+
+    // MARK: Setup guide
+
+    private func showOnboardingOnFirstLaunch() {
+        let key = "didShowOnboarding"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        showOnboarding()
+    }
+
+    @objc private func showOnboarding() {
+        if onboarding == nil {
+            onboarding = OnboardingWindow(bridge: bridge) { [weak self] in
+                // Free the window once closed; Tabby otherwise has no windows.
+                DispatchQueue.main.async { self?.onboarding = nil }
+            }
+        }
+        onboarding?.present()
     }
 
     /// Control-Tab is only taken over once the extension is on and has reported tabs, so
@@ -82,12 +109,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
+        let count = NSMenuItem(title: "Switched tabs \(SwitchCounter.timesDescription)", action: nil, keyEquivalent: "")
+        count.isEnabled = false
+        menu.addItem(count)
         menu.addItem(.separator())
         menu.addItem(item(enabled ? "Safari Extension: On" : "Turn On Safari Extension…",
                           #selector(openExtensionSettings), checked: enabled))
         menu.addItem(item("Launch at Login", #selector(toggleLoginItem),
                           checked: SMAppService.mainApp.status == .enabled))
+        menu.addItem(item("Setup Guide…", #selector(showOnboarding)))
         menu.addItem(.separator())
+        menu.addItem(item("About Tabby", #selector(showAbout)))
         menu.addItem(item("Quit Tabby", #selector(NSApplication.terminate(_:)), key: "q"))
     }
 
@@ -96,6 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.target = action == #selector(NSApplication.terminate(_:)) ? NSApp : self
         item.state = checked ? .on : .off
         return item
+    }
+
+    @objc private func showAbout() {
+        AppInfo.showAboutPanel()
     }
 
     @objc private func openExtensionSettings() {

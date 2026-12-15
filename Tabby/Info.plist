@@ -29,6 +29,10 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Tabby uses Safari scripting only as a fallback to switch tabs.</string>
 	<key>NSHumanReadableCopyright</key>
-	<string></string>
+	<string>© 2026 manorajesh. MIT License.</string>
+	<key>TabbyBuildDate</key>
+	<string>TABBY_BUILD_DATE</string>
+	<key>TabbyCommit</key>
+	<string>TABBY_COMMIT</string>
 </dict>
 </plist>

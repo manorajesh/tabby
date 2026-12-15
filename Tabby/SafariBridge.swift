@@ -138,6 +138,38 @@ final class SafariBridge {
     /// nil until known. Asking ahead of time keeps the one-time consent prompt out of a switch.
     private var automationAllowed: Bool?
 
+    enum AutomationState { case allowed, denied, notAsked }
+
+    /// Whether Tabby may send Safari Apple Events. With `ask`, macOS shows its one-time consent
+    /// prompt (Safari is launched in the background first, since only a running app can be asked).
+    func automationState(ask: Bool, completion: @escaping (AutomationState) -> Void) {
+        let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).isEmpty
+        if ask, !isRunning, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleID) {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.automationState(ask: true, completion: completion) }
+            }
+            return
+        }
+        let target = NSAppleEventDescriptor(bundleIdentifier: Self.bundleID)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask)
+            DispatchQueue.main.async {
+                switch status {
+                case noErr:
+                    self.automationAllowed = true
+                    completion(.allowed)
+                case OSStatus(errAEEventNotPermitted):
+                    self.automationAllowed = false
+                    completion(.denied)
+                default:
+                    completion(.notAsked)
+                }
+            }
+        }
+    }
+
     func checkAutomationPermission() {
         guard automationAllowed == nil else { return }
         let target = NSAppleEventDescriptor(bundleIdentifier: Self.bundleID)

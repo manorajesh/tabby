@@ -12,7 +12,7 @@ settings:
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     SWIFT_VERSION: "5.0"
     ENABLE_HARDENED_RUNTIME: YES
-    MARKETING_VERSION: "1.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     DEAD_CODE_STRIPPING: YES
     GENERATE_INFOPLIST_FILE: NO
@@ -42,7 +42,9 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         LSApplicationCategoryType: public.app-category.productivity
         NSAppleEventsUsageDescription: Tabby uses Safari scripting only as a fallback to switch tabs.
-        NSHumanReadableCopyright: ""
+        NSHumanReadableCopyright: "© 2026 manorajesh. MIT License."
+        TabbyCommit: TABBY_COMMIT
+        TabbyBuildDate: TABBY_BUILD_DATE
     entitlements:
       path: Tabby/Tabby.entitlements
       properties:
@@ -54,6 +56,24 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mano.tabby
         PRODUCT_NAME: Tabby
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Build info for the About panel: a pre-build script writes BuildInfo.h, and Info.plist
+        # preprocessing substitutes its macros (so the values are in place before signing).
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        INFOPLIST_PREPROCESS: YES
+        INFOPLIST_PREFIX_HEADER: $(DERIVED_FILE_DIR)/BuildInfo.h
+    preBuildScripts:
+      - name: Generate build info
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/BuildInfo.h
+        script: |
+          COMMIT=$(git -C "${SRCROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)
+          if [ "$COMMIT" != unknown ] && [ -n "$(git -C "${SRCROOT}" status --porcelain 2>/dev/null)" ]; then
+            COMMIT="${COMMIT}-dirty"
+          fi
+          mkdir -p "${DERIVED_FILE_DIR}"
+          printf '#define TABBY_COMMIT %s\n#define TABBY_BUILD_DATE %s\n' \
+            "$COMMIT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${DERIVED_FILE_DIR}/BuildInfo.h"
   TabbyExtension:
     type: app-extension
     platform: macOS

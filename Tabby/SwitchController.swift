@@ -124,6 +124,7 @@ final class SwitchController {
         let tab = s.context.tabs[s.selected]
         store.markActivated(profile: s.context.profile, windowId: s.context.windowId, tabID: tab.id)
         bridge.activate(tab: tab, profile: s.context.profile)
+        SwitchCounter.increment()
     }
 
     func cancel() {
