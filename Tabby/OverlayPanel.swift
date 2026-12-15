@@ -139,7 +139,7 @@ final class OverlayPanel: NSPanel {
     /// Liquid Glass in a window without active appearance falls back to a flat frosted look
     /// (no specular rim, no refraction). The overlay never becomes key, so Safari keeps focus,
     /// but it should render like the always-active system switcher. Private AppKit hook.
-    @objc(_hasActiveAppearance) func glassHasActiveAppearance() -> Bool { true }
+    @objc(_hasActiveAppearance) func glassHasActiveAppearance() -> Bool { !Glass.simulateFallback }
 
     // MARK: Presenting
 
@@ -242,7 +242,7 @@ enum Glass {
     /// away, clear glass with the same tints is a close fallback.
     /// `subdued` blurs the backdrop a little more (used for the panel, as the switcher's does).
     static func useSwitcherMaterial(_ view: NSGlassEffectView, subdued: Bool = false) {
-        if view.responds(to: NSSelectorFromString("set_variant:")) {
+        if !simulateFallback, view.responds(to: NSSelectorFromString("set_variant:")) {
             view.setValue(9, forKey: "_variant")
             if subdued, view.responds(to: NSSelectorFromString("set_subduedState:")) {
                 view.setValue(1, forKey: "_subduedState")
@@ -251,6 +251,26 @@ enum Glass {
             view.style = .clear
         }
     }
+
+    /// Private AppKit details the switcher's look depends on that this macOS doesn't have. Any
+    /// missing one means a fallback look, which the menu bar icon and menu point out.
+    static let missingPrivateAPIs: [String] = {
+        var missing: [String] = []
+        let checks: [(NSObject.Type, String)] = [
+            (NSGlassEffectView.self, "set_variant:"),
+            (NSGlassEffectView.self, "set_subduedState:"),
+            (NSWindow.self, "_hasActiveAppearance"),
+        ]
+        for (cls, selector) in checks where !cls.instancesRespond(to: NSSelectorFromString(selector)) {
+            missing.append("\(cls).\(selector)")
+        }
+        if !missing.isEmpty { log.error("glass fallback, missing: \(missing, privacy: .public)") }
+        return missing
+    }()
+
+    /// Set `simulateGlassFallback` in tabby's defaults to preview the fallback.
+    static let simulateFallback = UserDefaults.standard.bool(forKey: "simulateGlassFallback")
+    static let isFallback = simulateFallback || !missingPrivateAPIs.isEmpty
 
     static func mix(_ dark: CGFloat, _ light: CGFloat, _ t: CGFloat) -> CGFloat { dark + (light - dark) * t }
 

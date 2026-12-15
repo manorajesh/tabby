@@ -61,6 +61,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(quit)
 
         menu.insertItem(countItem(), at: 1)
+        if Glass.isFallback { menu.insertItem(fallbackItem(), at: 2) }
+    }
+
+    /// Explains the exclamation mark on the menu bar icon.
+    private func fallbackItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Switcher may look off", action: #selector(openFallbackNote), keyEquivalent: "")
+        item.target = self
+        item.subtitle = "This macOS lacks glass details tabby uses."
+        return item
     }
 
     /// "Switched tabs N times". Counts up to 999,999 always show in full; bigger ones only while
@@ -84,11 +93,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let enabled = bridge.extensionEnabled
         let history = SliderRow(
             title: "Recent tabs", range: Double(Settings.historyRange.lowerBound)...Double(Settings.historyRange.upperBound),
-            value: Double(Settings.historySize), ticks: Settings.historyRange.count,
+            value: Double(Settings.historySize), ticks: Settings.historyRange.count, topInset: 6,
             format: { "\(Int($0))" }, onChange: { Settings.historySize = Int($0.rounded()) })
         let size = SliderRow(
             title: "Switcher size", range: Settings.overlayScaleRange, value: Settings.overlayScale, ticks: 0,
-            format: { "\(Int(($0 * 100).rounded()))%" }, onChange: { Settings.overlayScale = $0 })
+            detent: 1, format: { "\(Int(($0 * 100).rounded()))%" }, onChange: { Settings.overlayScale = $0 })
         return [
             viewItem(history),
             viewItem(size),
@@ -118,6 +127,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     @objc private func about() { showAbout() }
     @objc private func guide() { showGuide() }
     @objc private func openExtensionSettings() { bridge.showExtensionSettings() }
+    @objc private func openFallbackNote() { NSWorkspace.shared.open(AppInfo.repoURL.appending(path: "issues")) }
 
     /// Returns whether tabby now opens at login.
     private func setLoginItem(_ on: Bool) -> Bool {
@@ -203,19 +213,33 @@ final class DisclosureRow: NSView {
     }
 }
 
-/// A labelled slider inside the menu, with its current value on the right.
+/// A labelled slider inside the menu, with its current value on the right. With tick marks it
+/// clicks (on a Force Touch trackpad) at each tick; with a `detent` it sticks there and clicks
+/// on arrival.
 final class SliderRow: NSView {
     private let title = NSTextField(labelWithString: "")
     private let value = NSTextField(labelWithString: "")
     private let slider = NSSlider()
     private let format: (Double) -> String
     private let onChange: (Double) -> Void
+    private let topInset: CGFloat
+    private let detent: Double?
+    private var lastValue: Double
+    private var atDetent: Bool
 
-    init(title: String, range: ClosedRange<Double>, value initial: Double, ticks: Int,
-         format: @escaping (Double) -> String, onChange: @escaping (Double) -> Void) {
+    /// The slider snaps to the detent within `catchRadius` of it and lets go past `releaseRadius`,
+    /// so it takes a deliberate drag to leave.
+    private static let catchRadius = 0.03, releaseRadius = 0.07
+
+    init(title: String, range: ClosedRange<Double>, value initial: Double, ticks: Int, topInset: CGFloat = 0,
+         detent: Double? = nil, format: @escaping (Double) -> String, onChange: @escaping (Double) -> Void) {
         self.format = format
         self.onChange = onChange
-        super.init(frame: NSRect(x: 0, y: 0, width: 240, height: 48))
+        self.topInset = topInset
+        self.detent = detent
+        lastValue = initial
+        atDetent = detent == initial
+        super.init(frame: NSRect(x: 0, y: 0, width: 240, height: 48 + topInset))
         autoresizingMask = .width
 
         self.title.stringValue = title
@@ -246,21 +270,42 @@ final class SliderRow: NSView {
         super.layout()
         let x = MenuMetrics.titleX + MenuMetrics.indent, right = MenuMetrics.right
         let h = title.intrinsicContentSize.height
-        title.frame = NSRect(x: x - 2, y: 4, width: bounds.width - x - right - 50, height: h)
-        value.frame = NSRect(x: bounds.width - right - 50 + 2, y: 4, width: 50, height: h)
-        slider.frame = NSRect(x: x - 4, y: 4 + h + 3, width: bounds.width - x - right + 8, height: 18)
+        let top = 4 + topInset
+        title.frame = NSRect(x: x - 2, y: top, width: bounds.width - x - right - 50, height: h)
+        value.frame = NSRect(x: bounds.width - right - 50 + 2, y: top, width: 50, height: h)
+        slider.frame = NSRect(x: x - 4, y: top + h + 3, width: bounds.width - x - right + 8, height: 18)
     }
 
     @objc private func changed() {
-        value.stringValue = format(slider.doubleValue)
-        onChange(slider.doubleValue)
+        var v = slider.doubleValue
+        if let detent {
+            let distance = abs(v - detent)
+            if atDetent ? distance < Self.releaseRadius : distance < Self.catchRadius {
+                if !atDetent { Self.click() }
+                atDetent = true
+                v = detent
+                slider.doubleValue = v
+            } else {
+                atDetent = false
+            }
+        } else if slider.allowsTickMarkValuesOnly, v != lastValue {
+            Self.click()
+        }
+        guard v != lastValue else { return }
+        lastValue = v
+        value.stringValue = format(v)
+        onChange(v)
+    }
+
+    private static func click() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }
 }
 
 /// A labelled switch inside the menu; flipping it doesn't close the menu.
 final class SwitchRow: NSView {
     private let title = NSTextField(labelWithString: "")
-    private let toggle = NSSwitch()
+    private let toggle = MenuSwitch()
     /// Applies the change and returns the resulting state.
     private let onChange: (Bool) -> Bool
 
@@ -270,7 +315,6 @@ final class SwitchRow: NSView {
         autoresizingMask = .width
         self.title.stringValue = title
         self.title.font = .menuFont(ofSize: 0)
-        toggle.controlSize = .mini
         toggle.state = isOn ? .on : .off
         toggle.target = self
         toggle.action = #selector(flipped)
@@ -292,5 +336,58 @@ final class SwitchRow: NSView {
 
     @objc private func flipped() {
         toggle.state = onChange(toggle.state == .on) ? .on : .off
+    }
+}
+
+/// A small switch that shows the accent colour when on. NSSwitch draws grey in a menu: a menu
+/// never counts as an active window, and AppKit has no public way to tint the switch.
+final class MenuSwitch: NSControl {
+    var state: NSControl.StateValue = .off {
+        didSet { needsDisplay = true; setAccessibilityValue(state == .on) }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.checkBox)
+        setAccessibilitySubrole(.switch)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 28, height: 16) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let on = state == .on
+        let track = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let radius = track.height / 2
+        (on ? NSColor.controlAccentColor : NSColor.labelColor.withAlphaComponent(0.13)).setFill()
+        NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).fill()
+
+        let d = track.height - 3
+        let knob = NSRect(x: on ? track.maxX - 1.5 - d : track.minX + 1.5, y: track.minY + 1.5, width: d, height: d)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.25)
+        shadow.shadowBlurRadius = 1.5
+        shadow.shadowOffset = NSSize(width: 0, height: -0.5)
+        shadow.set()
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: knob).fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        state = state == .on ? .off : .on
+        sendAction(action, to: target)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        state = state == .on ? .off : .on
+        sendAction(action, to: target)
+        return true
     }
 }
