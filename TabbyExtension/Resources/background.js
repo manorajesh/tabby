@@ -215,10 +215,21 @@ browser.tabs.onCreated.addListener((tab) => {
     refreshIndexes(tab.windowId);
 });
 
+// ---------- history for the command bar ----------
+// Safari's own history isn't available to extensions, so tabby keeps a small one: pages you load
+// (never private tabs), with visit counts, in the App Group.
+const lastVisit = new Map(); // tabId -> url, so reloads and in-page updates don't count twice
+function recordVisit(tab) {
+    if (tab.incognito || !/^https?:/.test(tab.url || "") || lastVisit.get(tab.id) === tab.url) return;
+    lastVisit.set(tab.id, tab.url);
+    send({ type: "visit", url: tab.url, title: tab.title || "" });
+}
+
 browser.tabs.onUpdated.addListener((tabId, change, tab) => {
     remember(tab);
     if (inTop(tabId) && ("title" in change || "url" in change || "favIconUrl" in change)) scheduleFlush();
     if (change.status === "complete") {
+        recordVisit(tab);
         probeIcon(tabId);
         if (tab.active) scheduleCapture(tab.windowId, tabId, 150);
     }
@@ -228,6 +239,7 @@ browser.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
     if (!isWindowClosing) returnToPrevious(tabId, windowId);
     detach(tabId, windowId);
     tabs.delete(tabId);
+    lastVisit.delete(tabId);
     visited.delete(tabId);
     if (isWindowClosing && listFor(windowId).length === 0) mru.delete(windowId);
     send({ type: "drop", tabIds: [tabId] });

@@ -202,7 +202,7 @@ final class SafariBridge {
         return send(Self.set(Self.property("cTab", of: Self.frontWindow), to: tab)) != nil
     }
 
-    private func send(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
+    func send(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
         guard automationAllowed != false else { return nil }
         do {
             let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 1)
@@ -215,11 +215,11 @@ final class SafariBridge {
         }
     }
 
-    private static func code(_ s: String) -> FourCharCode {
+    static func code(_ s: String) -> FourCharCode {
         s.utf8.reduce(0) { ($0 << 8) | FourCharCode($1) }
     }
 
-    private static func specifier(_ want: String, form: String, data: NSAppleEventDescriptor,
+    static func specifier(_ want: String, form: String, data: NSAppleEventDescriptor,
                                   in container: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         let spec = NSAppleEventDescriptor.record().coerce(toDescriptorType: typeObjectSpecifier)!
         spec.setDescriptor(NSAppleEventDescriptor(typeCode: code(want)), forKeyword: AEKeyword(keyAEDesiredClass))
@@ -229,34 +229,109 @@ final class SafariBridge {
         return spec
     }
 
-    private static let frontWindow = specifier("cwin", form: "indx", data: NSAppleEventDescriptor(int32: 1),
+    static let frontWindow = specifier("cwin", form: "indx", data: NSAppleEventDescriptor(int32: 1),
                                                in: .null())
 
-    private static func tab(_ index: Int, of window: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+    static func tab(_ index: Int, of window: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         specifier("bTab", form: "indx", data: NSAppleEventDescriptor(int32: Int32(index)), in: window)
     }
 
-    private static func property(_ name: String, of object: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+    static func property(_ name: String, of object: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         specifier("prop", form: "prop", data: NSAppleEventDescriptor(typeCode: code(name)), in: object)
     }
 
-    private static func event(_ eventClass: String, _ id: String) -> NSAppleEventDescriptor {
+    static func event(_ eventClass: String, _ id: String) -> NSAppleEventDescriptor {
         NSAppleEventDescriptor(eventClass: code(eventClass), eventID: code(id),
                                targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: bundleID),
                                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
     }
 
-    private static func get(_ object: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+    static func get(_ object: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         let e = event("core", "getd")
         e.setParam(object, forKeyword: keyDirectObject)
         return e
     }
 
-    private static func set(_ object: NSAppleEventDescriptor, to value: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+    static func set(_ object: NSAppleEventDescriptor, to value: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         let e = event("core", "setd")
         e.setParam(object, forKeyword: keyDirectObject)
         e.setParam(value, forKeyword: code("data"))
         return e
+    }
+
+    // MARK: Command bar
+
+    /// Closes the front window's current tab if it's still the empty new tab the command bar
+    /// opened (no address yet, or the Start Page).
+    func closeFrontTabIfNew() {
+        let tab = Self.property("cTab", of: Self.frontWindow)
+        let url = send(Self.get(Self.property("pURL", of: tab)))?.stringValue ?? ""
+        guard url.isEmpty || url.hasPrefix("favorites:") || url == "about:blank" else { return }
+        let close = Self.event("core", "clos")
+        close.setParam(tab, forKeyword: keyDirectObject)
+        _ = send(close)
+    }
+
+    struct OpenTab {
+        let windowID: Int
+        let index: Int       // 1-based, in its window
+        let title: String
+        let url: String
+    }
+
+    private static let all = NSAppleEventDescriptor(descriptorType: typeAbsoluteOrdinal, bytes: [kAEAll],
+                                                    length: MemoryLayout<OSType>.size)!
+
+    /// Every tab of every Safari window (all profiles), in three round trips.
+    func openTabs() -> [OpenTab] {
+        let windows = Self.specifier("cwin", form: "indx", data: Self.all, in: .null())
+        let tabs = Self.specifier("bTab", form: "indx", data: Self.all, in: windows)
+        func list(_ d: NSAppleEventDescriptor?) -> [NSAppleEventDescriptor] {
+            guard let d else { return [] }
+            return (0..<d.numberOfItems).compactMap { d.atIndex($0 + 1) }
+        }
+        let ids = list(send(Self.get(Self.property("ID  ", of: windows))))
+        let names = list(send(Self.get(Self.property("pnam", of: tabs))))
+        let urls = list(send(Self.get(Self.property("pURL", of: tabs))))
+        guard ids.count == names.count, ids.count == urls.count else { return [] }
+        var result: [OpenTab] = []
+        for (w, id) in ids.enumerated() {
+            let n = list(names[w]), u = list(urls[w])
+            for i in 0..<min(n.count, u.count) {
+                result.append(OpenTab(windowID: Int(id.int32Value), index: i + 1,
+                                      title: n[i].stringValue ?? "", url: u[i].stringValue ?? ""))
+            }
+        }
+        return result
+    }
+
+    /// Opens `url` in a new tab at the end of the front window and shows it.
+    func openInNewTab(_ url: String) {
+        let window = Self.frontWindow
+        let props = NSAppleEventDescriptor.record()
+        props.setDescriptor(NSAppleEventDescriptor(string: url), forKeyword: Self.code("pURL"))
+        let make = Self.event("core", "crel")
+        make.setParam(NSAppleEventDescriptor(typeCode: Self.code("bTab")), forKeyword: Self.code("kocl"))
+        make.setParam(Self.endOfTabs(window), forKeyword: Self.code("insh"))
+        make.setParam(props, forKeyword: Self.code("prdt"))
+        guard let tab = send(make) else { return }
+        _ = send(Self.set(Self.property("cTab", of: window), to: tab))
+    }
+
+    /// Switches to tab `index` of window `windowID` and brings that window forward.
+    func showTab(windowID: Int, index: Int) {
+        let window = Self.specifier("cwin", form: "ID  ", data: NSAppleEventDescriptor(int32: Int32(windowID)), in: .null())
+        _ = send(Self.set(Self.property("cTab", of: window), to: Self.tab(index, of: window)))
+        _ = send(Self.set(Self.property("pidx", of: window), to: NSAppleEventDescriptor(int32: 1)))
+    }
+
+    /// "end of tabs of <window>" as an insertion location.
+    private static func endOfTabs(_ window: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+        let location = NSAppleEventDescriptor.record().coerce(toDescriptorType: typeInsertionLoc)!
+        let tabs = specifier("bTab", form: "indx", data: all, in: window)
+        location.setDescriptor(tabs, forKeyword: keyAEObject)
+        location.setDescriptor(NSAppleEventDescriptor(enumCode: kAEEnd), forKeyword: keyAEPosition)
+        return location
     }
 
     private static func countTabs(in window: NSAppleEventDescriptor) -> NSAppleEventDescriptor {

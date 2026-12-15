@@ -12,12 +12,28 @@ final class KeyTap {
         case tabReleased
         case commit
         case cancel
+        /// Command-T: the command bar instead of a new tab.
+        case commandBar
+        /// Esc while the command bar is open.
+        case commandBarCancel
     }
 
     private let onAction: (Action) -> Void
     private var handler: EventHandlerRef?
     private var tabRefs: [EventHotKeyRef] = []
     private var escapeRef: EventHotKeyRef?
+    private var commandRef: EventHotKeyRef?
+    private var barEscapeRef: EventHotKeyRef?
+
+    /// While the command bar is open, Esc closes it (Safari never sees that Esc).
+    func setCommandBarOpen(_ open: Bool) {
+        if open, barEscapeRef == nil {
+            barEscapeRef = register(kVK_Escape, 0, .barEscape)
+        } else if !open, let ref = barEscapeRef {
+            UnregisterEventHotKey(ref)
+            barEscapeRef = nil
+        }
+    }
     private var modifierPoll: DispatchSourceTimer?
     private var repeatTimer: Timer?
 
@@ -26,7 +42,7 @@ final class KeyTap {
     private var ready = false
 
     private static let signature: OSType = 0x5442_4259 // 'TBBY'
-    private enum ID: UInt32 { case tab = 1, shiftTab, escape }
+    private enum ID: UInt32 { case tab = 1, shiftTab, escape, commandT, barEscape }
 
     init(onAction: @escaping (Action) -> Void) {
         self.onAction = onAction
@@ -85,6 +101,12 @@ final class KeyTap {
             tabRefs.forEach { UnregisterEventHotKey($0) }
             tabRefs = []
         }
+        if want, commandRef == nil {
+            commandRef = register(kVK_ANSI_T, cmdKey, .commandT)
+        } else if !want, let ref = commandRef {
+            UnregisterEventHotKey(ref)
+            commandRef = nil
+        }
     }
 
     private func hotKey(_ id: ID?, pressed: Bool) {
@@ -107,6 +129,14 @@ final class KeyTap {
             end()
             onAction(.cancel)
         case (.escape, false):
+            break
+        case (.commandT, true):
+            if !inSession { onAction(.commandBar) }
+        case (.commandT, false):
+            break
+        case (.barEscape, true):
+            onAction(.commandBarCancel)
+        case (.barEscape, false):
             break
         }
     }

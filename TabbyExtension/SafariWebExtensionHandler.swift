@@ -20,6 +20,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         case "thumb": writeThumb(message, profile: profile)
         case "drop": dropThumbs(message["tabIds"] as? [Int] ?? [], profile: profile)
         case "reset": resetThumbs(profile: profile)
+        case "visit": recordVisit(url: message["url"] as? String, title: message["title"] as? String)
         default: break
         }
 
@@ -79,6 +80,28 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             return
         }
         Shared.postDarwin(Shared.thumbsChangedNote)
+    }
+
+    private static let historyLock = NSLock()
+    private static let historyLimit = 4000
+
+    private func recordVisit(url: String?, title: String?) {
+        guard let url, !url.isEmpty, let file = Shared.historyFile else { return }
+        Self.historyLock.lock(); defer { Self.historyLock.unlock() }
+        var history = (try? JSONDecoder().decode([String: Visit].self, from: Data(contentsOf: file))) ?? [:]
+        let now = Date().timeIntervalSince1970
+        var visit = history[url] ?? Visit(title: "", count: 0, last: now)
+        visit.count += 1
+        visit.last = now
+        if let title, !title.isEmpty { visit.title = title }
+        history[url] = visit
+        if history.count > Self.historyLimit {
+            // Keep the pages visited most, most recently.
+            let keep = history.sorted { $0.value.count * 86400 + Int($0.value.last) > $1.value.count * 86400 + Int($1.value.last) }
+                .prefix(Self.historyLimit * 9 / 10)
+            history = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+        try? JSONEncoder().encode(history).write(to: file, options: .atomic)
     }
 
     private func dropThumbs(_ tabIDs: [Int], profile: String) {

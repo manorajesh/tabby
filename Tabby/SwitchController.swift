@@ -56,6 +56,7 @@ final class SwitchController {
         case .tabReleased: scheduleShow(after: releaseGrace)
         case .commit: commit()
         case .cancel: cancel()
+        case .commandBar, .commandBarCancel: break
         }
     }
 

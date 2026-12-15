@@ -26,6 +26,8 @@ enum Shared {
         thumbsDir?.appending(path: thumbName(profile: profile, tabID: tabID), directoryHint: .notDirectory)
     }
     static func thumbName(profile: String, tabID: Int) -> String { "\(profile)_\(tabID).jpg" }
+    /// Pages visited in Safari, for the command bar: [url: Visit].
+    static var historyFile: URL? { container?.appending(path: "history.json", directoryHint: .notDirectory) }
 
     static func postDarwin(_ name: String) {
         CFNotificationCenterPostNotification(
@@ -55,4 +57,11 @@ struct ProfileState: Codable, Equatable {
     var focusedAt: Double
     var updatedAt: Double
     var windows: [WindowState]
+}
+
+/// One page in tabby's own history.
+struct Visit: Codable {
+    var title: String
+    var count: Int
+    var last: Double   // seconds since 1970
 }

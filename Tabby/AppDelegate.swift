@@ -14,7 +14,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = TabStore()
     private let bridge = SafariBridge()
     private lazy var controller = SwitchController(store: store, bridge: bridge)
-    private lazy var keys = KeyTap { [weak self] action in self?.controller.handle(action) }
+    private lazy var commandBar = CommandBar(bridge: bridge, favicons: store.favicons)
+    private lazy var mirror: SafariMirror = {
+        let mirror = SafariMirror(bridge: bridge, store: store)
+        mirror.onOpenChange = { [weak self] open in self?.keys.setCommandBarOpen(open) }
+        return mirror
+    }()
+    private lazy var keys = KeyTap { [weak self] action in
+        guard let self else { return }
+        switch action {
+        case .commandBar: self.toggleCommandBar()
+        case .commandBarCancel: self.mirror.cancel()
+        default: self.controller.handle(action)
+        }
+    }
+
+    /// tabby's own search by default. `defaults write dev.mano.tabby commandBarMirrorsSafari -bool YES`
+    /// switches to mirroring Safari's address bar instead (needs Accessibility).
+    private func toggleCommandBar() {
+        if mirror.isShown { mirror.cancel(); return }
+        if commandBar.isShown { commandBar.hide(); return }
+        if UserDefaults.standard.bool(forKey: "commandBarMirrorsSafari") {
+            if SafariMirror.isAvailable {
+                mirror.show()
+                return
+            }
+            if !askedForAccessibility {
+                askedForAccessibility = true
+                _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+            }
+        }
+        guard let frame = bridge.focusedWindow()?.frame else { return }
+        commandBar.show(over: frame)
+    }
+    private var askedForAccessibility = false
     private var statusItem: NSStatusItem?
     private var isReady = false
     private var onboarding: OnboardingWindow?
@@ -26,7 +59,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         controller.keys = keys
         store.onChange = { [weak self] in self?.stateChanged() }
-        store.favicons.onLoad = { [weak self] in self?.controller.storeChanged() }
+        store.favicons.onLoad = { [weak self] in
+            self?.controller.storeChanged()
+            self?.commandBar.refreshIcons()
+            self?.mirror.refreshIcons()
+        }
         bridge.onFrontmostChange = { [weak self] isSafari in
             guard let self else { return }
             keys.setSafariFrontmost(isSafari)
