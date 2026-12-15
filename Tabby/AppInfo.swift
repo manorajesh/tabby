@@ -42,7 +42,8 @@ enum AppInfo {
         let small = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
         let centred = NSMutableParagraphStyle()
         centred.alignment = .center
-        centred.paragraphSpacing = 4
+        centred.lineSpacing = 3
+        centred.paragraphSpacing = 9
         func line(_ text: String, color: NSColor = .secondaryLabelColor, link: URL? = nil) -> NSAttributedString {
             var attrs: [NSAttributedString.Key: Any] = [.font: small, .foregroundColor: color, .paragraphStyle: centred]
             if let link { attrs[.link] = link }
@@ -50,7 +51,9 @@ enum AppInfo {
         }
         let credits = NSMutableAttributedString()
         credits.append(line("hi there :)", color: .labelColor))
-        credits.append(line("You've switched tabs \(SwitchCounter.timesDescription) with Tabby."))
+        // The count gets a line of its own so even a 19-digit number fits; anything longer than
+        // the panel wraps rather than spilling past its edge.
+        credits.append(line("You've switched tabs\u{2028}\(SwitchCounter.timesDescription)."))
         credits.append(line("Built \(buildDate) · commit \(commit)"))
         credits.append(line("github.com/manorajesh/tabby", color: .linkColor, link: repoURL))
         credits.deleteCharacters(in: NSRange(location: credits.length - 1, length: 1))
