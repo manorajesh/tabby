@@ -29,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ProcessInfo.processInfo.disableAutomaticTermination("tabby listens for Control-Tab")
 
         controller.keys = keys
+        // Turning profile shortcuts off brings back any window they hid.
+        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
+            if !Settings.profileShortcuts { self?.profiles.restoreHiddenWindows() }
+        }
         store.onChange = { [weak self] in self?.stateChanged() }
         store.favicons.onLoad = { [weak self] in self?.controller.storeChanged() }
         bridge.onFrontmostChange = { [weak self] isSafari in

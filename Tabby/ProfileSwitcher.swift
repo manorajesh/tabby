@@ -138,8 +138,10 @@ final class ProfileSwitcher {
         }
     }
 
-    /// Shows every window tabby hid; used when tabby quits so no window stays hidden.
+    /// Shows every window tabby hid; used when tabby quits, or profile shortcuts are turned off,
+    /// so no window stays hidden.
     func restoreHiddenWindows() {
+        guard !hiddenWindows.isEmpty else { return }
         let windows = safariWindows()
         let existing = Set(windows.map(\.id))
         let front = windows.first(where: \.visible)

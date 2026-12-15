@@ -103,36 +103,46 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let size = SliderRow(
             title: "Switcher size", range: Settings.overlayScaleRange, value: Settings.overlayScale, ticks: 0,
             detent: 1, format: { "\(Int(($0 * 100).rounded()))%" }, onChange: { Settings.overlayScale = $0 })
-        let names = profileNames()
         let profiles = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
         profiles.indentationLevel = 1
-        func shortcuts(_ names: [String]) -> String {
-            names.isEmpty ? "None found yet"
-                : names.prefix(9).enumerated().map { "⌃\($0.offset + 1) \($0.element)" }.joined(separator: "   ")
-        }
-        profiles.subtitle = shortcuts(names)
-        // Reordering, in a submenu so the menu stays short.
-        if names.count > 1 {
-            let order = NSMenu()
-            order.autoenablesItems = false
-            order.addItem(viewItem(ProfileOrderView(names: Array(names.prefix(9))) { [weak self, weak profiles] from, to in
-                self?.moveProfile(from, to)
-                profiles?.subtitle = shortcuts(self?.profileNames() ?? [])
-            }))
-            profiles.submenu = order
-        } else {
-            profiles.isEnabled = false
-        }
+        profiles.submenu = makeProfilesMenu()
         return [
             viewItem(history),
             viewItem(size),
             profiles,
-            item(enabled ? "Safari Extension: On" : "Turn On Safari Extension…", #selector(openExtensionSettings),
-                 indent: true),
             viewItem(SwitchRow(title: "Launch at Login", isOn: SMAppService.mainApp.status == .enabled,
                                onChange: { [weak self] in self?.setLoginItem($0) ?? false })),
+            item(enabled ? "Safari Extension: On" : "Turn On Safari Extension…", #selector(openExtensionSettings),
+                 indent: true),
             item("Setup Guide…", #selector(guide), indent: true),
         ]
+    }
+
+    /// The shortcuts switch, then the profiles in shortcut order, dragged to reorder.
+    private func makeProfilesMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let names = Array(profileNames().prefix(9))
+        var list: ProfileOrderView?
+        if names.count > 1 {
+            list = ProfileOrderView(names: names) { [weak self] from, to in self?.moveProfile(from, to) }
+            list?.isDimmed = !Settings.profileShortcuts
+        }
+        menu.addItem(viewItem(SwitchRow(title: "Profile Shortcuts", isOn: Settings.profileShortcuts, indent: false) { on in
+            Settings.profileShortcuts = on
+            list?.isDimmed = !on
+            return on
+        }))
+        menu.addItem(.separator())
+        if let list {
+            menu.addItem(viewItem(list))
+        } else {
+            let none = NSMenuItem(title: names.isEmpty ? "No profiles found yet" : "Only one profile so far",
+                                  action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        }
+        return menu
     }
 
     private func viewItem(_ view: NSView) -> NSMenuItem {
@@ -334,9 +344,11 @@ final class SwitchRow: NSView {
     private let toggle = MenuSwitch()
     /// Applies the change and returns the resulting state.
     private let onChange: (Bool) -> Bool
+    private let indented: Bool
 
-    init(title: String, isOn: Bool, onChange: @escaping (Bool) -> Bool) {
+    init(title: String, isOn: Bool, indent: Bool = true, onChange: @escaping (Bool) -> Bool) {
         self.onChange = onChange
+        self.indented = indent
         super.init(frame: NSRect(x: 0, y: 0, width: 240, height: MenuMetrics.rowHeight + 4))
         autoresizingMask = .width
         self.title.stringValue = title
@@ -352,7 +364,7 @@ final class SwitchRow: NSView {
 
     override func layout() {
         super.layout()
-        let x = MenuMetrics.titleX + MenuMetrics.indent
+        let x = MenuMetrics.titleX + (indented ? MenuMetrics.indent : 0)
         let h = title.intrinsicContentSize.height
         title.frame = NSRect(x: x - 2, y: (bounds.height - h) / 2, width: bounds.width - x - 60, height: h)
         let size = toggle.intrinsicContentSize
@@ -418,77 +430,188 @@ final class MenuSwitch: NSControl {
     }
 }
 
-/// Profiles in shortcut order (⌃1, ⌃2, …), each with buttons to move it up or down. Clicks don't
-/// close the menu, so a profile can be moved several places at once.
+/// Profiles in shortcut order (⌃1, ⌃2, …). Drag a name up or down to give it another number, as in
+/// a reorderable list: the numbers stay put, the names move, and the menu stays open.
 final class ProfileOrderView: NSView {
     private var names: [String]
     private let onMove: (Int, Int) -> Void
-    private var rows: [(key: NSTextField, name: NSTextField, up: NSButton, down: NSButton)] = []
-    private static let rowHeight: CGFloat = 26
+    private var keys: [NSTextField] = []
+    /// Name rows in their current order; `chips[i]` sits in slot i.
+    private var chips: [ProfileChip] = []
+    private var drag: (chip: ProfileChip, from: Int, at: Int, offset: CGFloat)?
+    private static let rowHeight: CGFloat = 28
+    private static let top: CGFloat = 4
+    /// Where names start, after the ⌃ numbers.
+    static let nameX = MenuMetrics.titleX + 28
+
+    /// While profile shortcuts are off the list still works, but reads as inactive.
+    var isDimmed = false { didSet { alphaValue = isDimmed ? 0.45 : 1 } }
 
     init(names: [String], onMove: @escaping (Int, Int) -> Void) {
         self.names = names
         self.onMove = onMove
-        super.init(frame: NSRect(x: 0, y: 0, width: 200, height: CGFloat(names.count) * Self.rowHeight + 8))
+        super.init(frame: NSRect(x: 0, y: 0, width: 220, height: CGFloat(names.count) * Self.rowHeight + 2 * Self.top))
+        autoresizingMask = .width
+        wantsLayer = true
+        for name in names {
+            let chip = ProfileChip(name: name)
+            chip.onAccessibilityMove = { [weak self, weak chip] step in
+                guard let self, let chip, let i = self.chips.firstIndex(where: { $0 === chip }) else { return false }
+                return self.move(from: i, to: i + step)
+            }
+            addSubview(chip)
+            chips.append(chip)
+        }
+        // The numbers stay on top, so a lifted name shows the number it would take.
         for i in names.indices {
             let key = NSTextField(labelWithString: "⌃\(i + 1)")
             key.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
             key.textColor = .secondaryLabelColor
-            let name = NSTextField(labelWithString: "")
-            name.font = .menuFont(ofSize: 0)
-            name.lineBreakMode = .byTruncatingTail
-            let up = button("chevron.up", "Move up", #selector(shiftUp(_:)), tag: i)
-            let down = button("chevron.down", "Move down", #selector(shiftDown(_:)), tag: i)
-            [key, name, up, down].forEach(addSubview)
-            rows.append((key, name, up, down))
+            addSubview(key)
+            keys.append(key)
         }
-        refresh()
     }
 
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
 
-    private func button(_ symbol: String, _ label: String, _ action: Selector, tag: Int) -> NSButton {
-        let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
-        b.isBordered = false
-        b.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
-        b.contentTintColor = .secondaryLabelColor
-        b.tag = tag
-        return b
-    }
-
-    private func refresh() {
-        for (i, row) in rows.enumerated() {
-            row.name.stringValue = names[i]
-            row.up.isEnabled = i > 0
-            row.down.isEnabled = i < names.count - 1
-            row.up.setAccessibilityLabel("Move \(names[i]) up")
-            row.down.setAccessibilityLabel("Move \(names[i]) down")
-        }
-    }
-
-    @objc private func shiftUp(_ sender: NSButton) { move(sender.tag, by: -1) }
-    @objc private func shiftDown(_ sender: NSButton) { move(sender.tag, by: 1) }
-
-    private func move(_ i: Int, by step: Int) {
-        let j = i + step
-        guard names.indices.contains(i), names.indices.contains(j) else { return }
-        names.swapAt(i, j)
-        onMove(i, j)
-        refresh()
+    /// A row's full width, inset like the menu's own highlight.
+    private func slot(_ i: Int) -> NSRect {
+        NSRect(x: MenuMetrics.highlightInset, y: Self.top + CGFloat(i) * Self.rowHeight,
+               width: bounds.width - 2 * MenuMetrics.highlightInset, height: Self.rowHeight)
     }
 
     override func layout() {
         super.layout()
-        let x = MenuMetrics.titleX
-        for (i, row) in rows.enumerated() {
-            let y = 4 + CGFloat(i) * Self.rowHeight
-            let h = row.name.intrinsicContentSize.height
-            row.key.frame = NSRect(x: x - 2, y: y + (Self.rowHeight - h) / 2, width: 30, height: h)
-            row.down.frame = NSRect(x: bounds.width - MenuMetrics.right - 20, y: y + 3, width: 20, height: 20)
-            row.up.frame = NSRect(x: row.down.frame.minX - 24, y: y + 3, width: 20, height: 20)
-            row.name.frame = NSRect(x: x + 30, y: y + (Self.rowHeight - h) / 2, width: row.up.frame.minX - x - 36, height: h)
+        for (i, key) in keys.enumerated() {
+            let h = key.intrinsicContentSize.height
+            key.frame = NSRect(x: MenuMetrics.titleX - 2, y: slot(i).midY - h / 2, width: 28, height: h)
         }
+        for (i, chip) in chips.enumerated() where chip !== drag?.chip { chip.frame = slot(i) }
+    }
+
+    // MARK: Dragging
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard beginDrag(at: point) else { return }
+        NSCursor.closedHand.push()
+        // Menus track the mouse themselves; follow it here until the button comes up.
+        while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if next.type == .leftMouseUp { break }
+            dragged(to: convert(next.locationInWindow, from: nil))
+        }
+        NSCursor.pop()
+        endDrag()
+    }
+
+    @discardableResult
+    func beginDrag(at point: NSPoint) -> Bool {
+        guard let from = chips.firstIndex(where: { $0.frame.contains(point) }) else { return false }
+        let chip = chips[from]
+        drag = (chip, from, from, point.y - chip.frame.minY)
+        chip.isLifted = true
+        // Above the other names, still under the numbers.
+        addSubview(chip, positioned: .below, relativeTo: keys.first)
+        return true
+    }
+
+    func dragged(to point: NSPoint) {
+        guard var d = drag else { return }
+        let y = min(max(point.y - d.offset, slot(0).minY), slot(chips.count - 1).minY)
+        d.chip.frame.origin.y = y
+        let target = min(max(Int(((y - Self.top) / Self.rowHeight).rounded()), 0), chips.count - 1)
+        if target != d.at {
+            chips.remove(at: d.at)
+            chips.insert(d.chip, at: target)
+            d.at = target
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.allowsImplicitAnimation = true
+                for (i, chip) in chips.enumerated() where chip !== d.chip { chip.animator().frame = slot(i) }
+            }
+        }
+        drag = d
+    }
+
+    func endDrag() {
+        guard let d = drag else { return }
+        drag = nil
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.15
+            d.chip.animator().frame = slot(d.at)
+        } completionHandler: {
+            d.chip.isLifted = false
+        }
+        if d.at != d.from {
+            names.insert(names.remove(at: d.from), at: d.at)
+            onMove(d.from, d.at)
+        }
+    }
+
+    /// VoiceOver's Move Up / Move Down.
+    private func move(from: Int, to: Int) -> Bool {
+        guard chips.indices.contains(from), chips.indices.contains(to), from != to else { return false }
+        chips.insert(chips.remove(at: from), at: to)
+        names.insert(names.remove(at: from), at: to)
+        onMove(from, to)
+        needsLayout = true
+        return true
     }
 }
 
+/// One draggable name: the profile's name and a grip, lifted onto a soft card while dragged.
+final class ProfileChip: NSView {
+    var onAccessibilityMove: ((Int) -> Bool)?
+    var isLifted = false { didSet { updateLift() } }
+    private let label = NSTextField(labelWithString: "")
+    private let grip = NSImageView()
+
+    init(name: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        label.stringValue = name
+        label.font = .menuFont(ofSize: 0)
+        label.lineBreakMode = .byTruncatingTail
+        grip.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: nil)
+        grip.symbolConfiguration = .init(pointSize: 12, weight: .regular)
+        grip.contentTintColor = .tertiaryLabelColor
+        [label, grip].forEach(addSubview)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(name)
+        setAccessibilityCustomActions([
+            NSAccessibilityCustomAction(name: "Move up") { [weak self] in self?.onAccessibilityMove?(-1) ?? false },
+            NSAccessibilityCustomAction(name: "Move down") { [weak self] in self?.onAccessibilityMove?(1) ?? false },
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    /// The lifted name sits on the same soft fill as a highlighted menu row, and its grip brightens.
+    private func updateLift() {
+        layer?.backgroundColor = isLifted ? NSColor.labelColor.withAlphaComponent(0.1).cgColor : nil
+        grip.contentTintColor = isLifted ? .secondaryLabelColor : .tertiaryLabelColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateLift()
+    }
+
+    override func layout() {
+        super.layout()
+        // Frames are in the row's own space, which starts at the highlight inset.
+        let inset = MenuMetrics.highlightInset
+        let h = label.intrinsicContentSize.height
+        let gripWidth: CGFloat = 16
+        grip.frame = NSRect(x: bounds.width - (MenuMetrics.right - inset) - gripWidth, y: (bounds.height - 14) / 2,
+                            width: gripWidth, height: 14)
+        let x = ProfileOrderView.nameX - inset - 2
+        label.frame = NSRect(x: x, y: (bounds.height - h) / 2, width: grip.frame.minX - x - 8, height: h)
+    }
+}

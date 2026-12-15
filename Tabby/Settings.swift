@@ -21,6 +21,16 @@ enum Settings {
         }
     }
 
+    /// Control-1…9 switches Safari profiles in place. On by default.
+    static var profileShortcuts: Bool {
+        get { UserDefaults.standard.object(forKey: "profileShortcuts") as? Bool ?? true }
+        set {
+            guard newValue != profileShortcuts else { return }
+            UserDefaults.standard.set(newValue, forKey: "profileShortcuts")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
     /// The switcher's size relative to the default (1 = 100%).
     static let overlayScaleRange: ClosedRange<Double> = 0.6...1.6
 

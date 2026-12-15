@@ -39,6 +39,9 @@ final class KeyTap {
     init(onAction: @escaping (Action) -> Void) {
         self.onAction = onAction
         installHandler()
+        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.updateRegistration()
+        }
     }
 
     var isActive: Bool { !tabRefs.isEmpty }
@@ -93,11 +96,12 @@ final class KeyTap {
             tabRefs.forEach { UnregisterEventHotKey($0) }
             tabRefs = []
         }
-        if want, profileRefs.isEmpty {
+        let wantProfiles = want && Settings.profileShortcuts
+        if wantProfiles, profileRefs.isEmpty {
             profileRefs = Self.digitKeys.enumerated().compactMap { i, key in
                 register(key, controlKey, ID(rawValue: ID.profile1.rawValue + UInt32(i))!)
             }
-        } else if !want, !profileRefs.isEmpty {
+        } else if !wantProfiles, !profileRefs.isEmpty {
             profileRefs.forEach { UnregisterEventHotKey($0) }
             profileRefs = []
         }

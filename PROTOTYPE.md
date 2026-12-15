@@ -19,7 +19,7 @@ So this branch fakes it, and in practice it looks like Arc:
 - Quitting tabby shows every hidden window again, with the one you were using still in front.
 
 Numbering: the default profile starts as ⌃1, and the others follow in the order tabby first saw
-them. Settings → Profiles in the menu opens a list with ↑ ↓ buttons to change which profile gets
+them. Settings → Profiles in the menu opens a list where you drag a name up or down (by its ≡ grip, as in iOS) to change which profile gets
 which number. The menu stays open while you reorder, and the order is saved. Safari's own profile order lives
 in `SafariTabs.db`, which tabby can only read with Full Disk Access, so it learns names from window
 titles ("me — Page title") instead.
