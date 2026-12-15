@@ -1,13 +1,17 @@
-// Tabby background: tracks most-recently-used tabs per window, captures thumbnails,
-// mirrors both to Tabby.app, and switches tabs on the app's command.
+// tabby background: tracks most-recently-used tabs per window, captures thumbnails,
+// mirrors both to tabby.app, and switches tabs on the app's command.
+//
+// History only holds tabs the user has actually visited since the extension started (each
+// window starts with just its active tab), so the switcher never offers tabs it can't rank.
 "use strict";
 
 const APP_ID = "dev.mano.tabby";
-const MAX_TABS = 5;
+const MAX_TABS = 16;      // the largest history the app lets you choose
 const WINDOW_NONE = browser.windows.WINDOW_ID_NONE ?? -1;
 
 const mru = new Map();     // windowId -> [tabId], most recent first
 const tabs = new Map();    // tabId -> { id, windowId, title, url, favIconUrl, index }
+const visited = new Set(); // tabIds activated since the extension started
 let focusedWindowId = WINDOW_NONE;
 let focusedAt = 0;
 let profile = null;        // learned from the native handler's reply
@@ -123,6 +127,7 @@ function detach(tabId, windowId) {
 }
 
 function touch(windowId, tabId) {
+    visited.add(tabId);
     detach(tabId, windowId);
     listFor(windowId).unshift(tabId);
     const t = tabs.get(tabId);
@@ -139,17 +144,15 @@ async function refreshIndexes(windowId) {
 async function seed() {
     mru.clear();
     tabs.clear();
+    visited.clear();
     const windows = await browser.windows.getAll({ populate: true });
     for (const w of windows) {
         const list = [...(w.tabs || [])];
         list.forEach(remember);
-        const hasLastAccessed = list.every((t) => typeof t.lastAccessed === "number");
-        list.sort((a, b) => {
-            if (a.active !== b.active) return a.active ? -1 : 1;
-            if (hasLastAccessed) return b.lastAccessed - a.lastAccessed;
-            return a.index - b.index;
-        });
-        mru.set(w.id, list.map((t) => t.id));
+        // Only the active tab counts as visited; the rest join as they're activated.
+        const active = list.find((t) => t.active);
+        mru.set(w.id, active ? [active.id] : []);
+        if (active) visited.add(active.id);
         if (w.focused) { focusedWindowId = w.id; focusedAt = Date.now(); }
     }
     await send({ type: "reset" });
@@ -157,7 +160,7 @@ async function seed() {
     const active = windows.find((w) => w.focused) || windows[0];
     const tab = active && (active.tabs || []).find((t) => t.active);
     if (tab) scheduleCapture(active.id, tab.id, 400);
-    for (const ids of mru.values()) ids.slice(0, 5).forEach(probeIcon);
+    for (const ids of mru.values()) ids.forEach(probeIcon);
 }
 
 // ---------- thumbnails ----------
@@ -189,9 +192,8 @@ browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
 });
 
 browser.tabs.onCreated.addListener((tab) => {
+    // A new tab joins the history when it's first activated (onActivated), not before.
     remember(tab);
-    const ids = listFor(tab.windowId);
-    if (!ids.includes(tab.id)) (tab.active ? ids.unshift(tab.id) : ids.push(tab.id));
     refreshIndexes(tab.windowId);
 });
 
@@ -207,6 +209,7 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
 browser.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
     detach(tabId, windowId);
     tabs.delete(tabId);
+    visited.delete(tabId);
     if (isWindowClosing && listFor(windowId).length === 0) mru.delete(windowId);
     send({ type: "drop", tabIds: [tabId] });
     if (!isWindowClosing) refreshIndexes(windowId);
@@ -222,7 +225,7 @@ browser.tabs.onDetached.addListener((tabId, { oldWindowId }) => {
 
 browser.tabs.onAttached.addListener((tabId, { newWindowId }) => {
     const ids = listFor(newWindowId);
-    if (!ids.includes(tabId)) ids.push(tabId);
+    if (visited.has(tabId) && !ids.includes(tabId)) ids.push(tabId);
     refreshIndexes(newWindowId);
 });
 
@@ -232,6 +235,7 @@ if (browser.tabs.onReplaced) {
             const i = ids.indexOf(removed);
             if (i > -1) ids[i] = added;
         }
+        if (visited.delete(removed)) visited.add(added);
         tabs.delete(removed);
         browser.tabs.get(added).then((t) => { remember(t); scheduleFlush(); }, () => {});
     });

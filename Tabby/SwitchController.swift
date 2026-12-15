@@ -70,14 +70,15 @@ final class SwitchController {
     private func begin(reverse: Bool) {
         cancel()
         let window = bridge.focusedWindow()
-        guard let context = store.context(windowTitle: window?.title) else {
+        guard var context = store.context(windowTitle: window?.title), context.tabs.count >= 2 else {
             // A window the extension can't see (e.g. Private Browsing without the extension
-            // allowed): behave like Safari's own Control-Tab instead of swallowing the key.
+            // allowed), or one with fewer than two visited tabs so far: behave like Safari's own
+            // Control-Tab instead of swallowing the key.
             keys?.endSession()
             bridge.cycleInTabOrder(reverse: reverse)
             return
         }
-        guard context.tabs.count >= 2 else { return }
+        context.tabs = Array(context.tabs.prefix(Settings.historySize))
         session = Session(context: context, selected: reverse ? context.tabs.count - 1 : 1, windowFrame: window?.frame)
         scheduleShow(after: holdDelay)
         bridge.requestCapture()
