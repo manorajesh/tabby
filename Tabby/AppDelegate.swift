@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Tabby has no windows but must keep listening for Control-Tab.
-        ProcessInfo.processInfo.disableAutomaticTermination("Tabby listens for Control-Tab")
+        ProcessInfo.processInfo.disableAutomaticTermination("tabby listens for Control-Tab")
 
         controller.keys = keys
         store.onChange = { [weak self] in self?.stateChanged() }
@@ -92,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let icon = NSImage(named: "MenuBarIcon")
         icon?.isTemplate = true
-        icon?.accessibilityDescription = "Tabby"
+        icon?.accessibilityDescription = "tabby"
         item.button?.image = icon
         let menu = NSMenu()
         menu.delegate = self
@@ -105,13 +105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bridge.refreshExtensionState()
         let enabled = bridge.extensionEnabled
 
-        let header = NSMenuItem(title: isReady ? "Tabby is ready" : "Tabby needs the Safari extension",
+        let header = NSMenuItem(title: isReady ? "tabby is ready" : "tabby needs the Safari extension",
                                 action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
-        let count = NSMenuItem(title: "Switched tabs \(SwitchCounter.timesDescription)", action: nil, keyEquivalent: "")
-        count.isEnabled = false
-        menu.addItem(count)
         menu.addItem(.separator())
         menu.addItem(item(enabled ? "Safari Extension: On" : "Turn On Safari Extension…",
                           #selector(openExtensionSettings), checked: enabled))
@@ -119,8 +116,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           checked: SMAppService.mainApp.status == .enabled))
         menu.addItem(item("Setup Guide…", #selector(showOnboarding)))
         menu.addItem(.separator())
-        menu.addItem(item("About Tabby", #selector(showAbout)))
-        menu.addItem(item("Quit Tabby", #selector(NSApplication.terminate(_:)), key: "q"))
+        menu.addItem(item("About tabby", #selector(showAbout)))
+        menu.addItem(item("Quit tabby", #selector(NSApplication.terminate(_:)), key: "q"))
+
+        // Counts up to 999,999 always show in full; bigger ones only while the menu is already that
+        // wide, otherwise they're abbreviated ("1.234 mil") so the menu never grows for them.
+        let font = NSFont.menuFont(ofSize: 0)
+        let width = { (text: String) in NSAttributedString(string: text, attributes: [.font: font]).size().width }
+        let limit = max(menu.items.map { width($0.title) }.max() ?? 0, width("Switched tabs 999,999 times"))
+        let phrase = SwitchCounter.phrase({ "Switched tabs \($0)" }, fits: { width($0) <= limit })
+        let count = NSMenuItem(title: phrase.text, action: nil, keyEquivalent: "")
+        count.isEnabled = false
+        menu.insertItem(count, at: 1)
     }
 
     private func item(_ title: String, _ action: Selector, checked: Bool = false, key: String = "") -> NSMenuItem {

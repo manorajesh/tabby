@@ -1,6 +1,6 @@
 {
     "manifest_version": 2,
-    "name": "Tabby",
+    "name": "tabby",
     "description": "Switch to your most recently used tabs with Control-Tab.",
     "version": "1.0.1",
     "icons": {

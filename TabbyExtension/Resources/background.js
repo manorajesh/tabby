@@ -20,7 +20,7 @@ async function send(message) {
         if (reply && reply.profile) profile = reply.profile;
         return reply;
     } catch (e) {
-        console.warn("Tabby: native message failed", e);
+        console.warn("tabby: native message failed", e);
     }
 }
 
@@ -263,7 +263,7 @@ async function onAppMessage(message) {
         try {
             await browser.tabs.update(tabId, { active: true });
         } catch (e) {
-            console.warn("Tabby: activate failed", e);
+            console.warn("tabby: activate failed", e);
         }
     } else if (name === "capture") {
         if (focusedWindowId !== WINDOW_NONE) capture(focusedWindowId, null);

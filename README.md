@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="Tabby icon">
+  <img src="docs/icon.png" width="128" height="128" alt="tabby icon">
 </p>
 
-<h1 align="center">Tabby</h1>
+<h1 align="center">tabby</h1>
 
 <p align="center">Arc-style recent-tab switching for Safari.</p>
 
@@ -19,8 +19,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot-light.png" alt="Tabby's switcher over a light page">
-  <img src="docs/screenshot-dark.png" alt="Tabby's switcher over a dark page">
+  <img src="docs/screenshot-light.png" alt="tabby's switcher over a light page">
+  <img src="docs/screenshot-dark.png" alt="tabby's switcher over a dark page">
 </p>
 
 ## What it does
@@ -31,22 +31,22 @@
   Esc to cancel. You can also point at a tab, or click it.
 - Each window keeps its own list. Other apps keep their own Control-Tab.
 
-Tabby is a native menu bar app that uses about 20 MB of memory. It needs no Accessibility or Input
+tabby is a native menu bar app that uses about 20 MB of memory. It needs no Accessibility or Input
 Monitoring permission.
 
 ## Install
 
-1. Download `Tabby-x.y.z.zip` from the [latest release](https://github.com/manorajesh/tabby/releases/latest),
-   unzip it and move **Tabby** to Applications.
-2. Open Tabby. It isn't notarized yet, so the first time macOS will block it: go to **System Settings →
+1. Download `tabby-x.y.z.zip` from the [latest release](https://github.com/manorajesh/tabby/releases/latest),
+   unzip it and move **tabby** to Applications.
+2. Open tabby. It isn't notarized yet, so the first time macOS will block it: go to **System Settings →
    Privacy & Security** and click **Open Anyway**.
 3. Follow the setup guide. It walks you through:
    - turning on the Safari extension and allowing it on every website, which it needs for tab previews;
-   - letting Tabby control Safari, which makes switching faster (optional).
+   - letting tabby control Safari, which makes switching faster (optional).
 
 The guide is also in the menu bar, under the cat.
 
-**Don't see Tabby in Safari's extension list?** In Safari Settings → Advanced, turn on "Show features
+**Don't see tabby in Safari's extension list?** In Safari Settings → Advanced, turn on "Show features
 for web developers", then turn on Developer → "Allow unsigned extensions".
 
 ## Build from source
@@ -78,7 +78,7 @@ Events (falling back to the extension).
 | `Tabby/OnboardingWindow.swift` | Setup guide |
 
 The switcher's glass matches the macOS app switcher by using two private AppKit details: a glass
-variant and an always-active window appearance. If a future macOS removes them, Tabby falls back to
+variant and an always-active window appearance. If a future macOS removes them, tabby falls back to
 standard clear glass.
 
 To tune the timing, in milliseconds:

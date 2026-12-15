@@ -132,9 +132,9 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
         icon.widthAnchor.constraint(equalToConstant: 112).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 112).isActive = true
         body.addArrangedSubview(icon)
-        body.addArrangedSubview(title("Welcome to Tabby"))
+        body.addArrangedSubview(title("Welcome to tabby"))
         body.addArrangedSubview(text(
-            "Tabby brings Arc-style recent-tab switching to Safari. Tap Control-Tab to jump back to "
+            "tabby brings Arc-style recent-tab switching to Safari. Tap Control-Tab to jump back to "
             + "your last tab, or hold Control and keep pressing Tab to pick from your five most recent tabs."))
         body.addArrangedSubview(text("Setup takes about a minute.", secondary: true))
     }
@@ -146,16 +146,16 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
         body.addArrangedSubview(symbol("puzzlepiece.extension"))
         body.addArrangedSubview(title("Turn on the Safari extension"))
         body.addArrangedSubview(text(
-            "Tabby's extension keeps track of your recent tabs and their previews. It never leaves your Mac."))
+            "tabby's extension keeps track of your recent tabs and their previews. It never leaves your Mac."))
         body.addArrangedSubview(steps([
             "Click Open Safari Settings.",
-            "Tick the box next to Tabby.",
-            "Click Edit Websites… and set Tabby to Allow, so it can show tab previews.",
+            "Tick the box next to tabby.",
+            "Click Edit Websites… and set tabby to Allow, so it can show tab previews.",
         ]))
         body.addArrangedSubview(button("Open Safari Settings", #selector(openExtensionSettings)))
         body.addArrangedSubview(rows([extensionRow, previewsRow]))
         body.addArrangedSubview(text(
-            "Don't see Tabby in the list? In Safari Settings → Advanced, turn on “Show features for web "
+            "Don't see tabby in the list? In Safari Settings → Advanced, turn on “Show features for web "
             + "developers”, then turn on Developer → “Allow unsigned extensions”.", secondary: true, small: true))
     }
 
@@ -164,10 +164,10 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
 
     private func controlPage() {
         body.addArrangedSubview(symbol("bolt.fill"))
-        body.addArrangedSubview(title("Let Tabby switch tabs instantly"))
+        body.addArrangedSubview(title("Let tabby switch tabs instantly"))
         body.addArrangedSubview(text(
-            "Tabby switches tabs fastest by asking Safari directly. macOS will ask you once. "
-            + "Without it, Tabby still works, just a little slower."))
+            "tabby switches tabs fastest by asking Safari directly. macOS will ask you once. "
+            + "Without it, tabby still works, just a little slower."))
         body.addArrangedSubview(controlButton)
         body.addArrangedSubview(rows([controlRow]))
     }
@@ -178,10 +178,10 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
         body.addArrangedSubview(text(
             "In Safari, hold Control and press Tab. Press Tab again to move along, Shift-Tab to go back, "
             + "and let go of Control to switch. Esc cancels."))
-        let login = NSButton(checkboxWithTitle: "Open Tabby at login", target: self, action: #selector(toggleLogin(_:)))
+        let login = NSButton(checkboxWithTitle: "Open tabby at login", target: self, action: #selector(toggleLogin(_:)))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         body.addArrangedSubview(login)
-        body.addArrangedSubview(text("Tabby lives in the menu bar. This guide is there too.", secondary: true))
+        body.addArrangedSubview(text("tabby lives in the menu bar. This guide is there too.", secondary: true))
     }
 
     // MARK: Actions and live state
@@ -230,8 +230,8 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
                         : on ? "Waiting for a tab preview: allow websites, then switch tabs in Safari"
                         : "Tab previews need website access")
         switch automation {
-        case .allowed: controlRow.set(true, "Tabby can control Safari")
-        case .denied: controlRow.set(false, "Not allowed. Turn on Safari under Tabby in Automation settings.")
+        case .allowed: controlRow.set(true, "tabby can control Safari")
+        case .denied: controlRow.set(false, "Not allowed. Turn on Safari under tabby in Automation settings.")
         case .notAsked: controlRow.set(false, "Not allowed yet")
         }
         controlButton.title = automation == .denied ? "Open Automation Settings" : "Allow Safari Control"

@@ -13,10 +13,10 @@ rm -rf build/Build/Products/Release
 xcodebuild -project Tabby.xcodeproj -scheme Tabby -configuration Release \
   -destination "generic/platform=macOS" -derivedDataPath build -quiet build
 
-APP=build/Build/Products/Release/Tabby.app
+APP=build/Build/Products/Release/tabby.app
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
 codesign --verify --deep --strict "$APP"
-ZIP="build/Tabby-$VERSION.zip"
+ZIP="build/tabby-$VERSION.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 echo "$ZIP"
