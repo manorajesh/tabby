@@ -94,31 +94,48 @@ enum Cat {
     }
 
     /// The same drawing as an SVG document, fitted into `box` of a `canvas`-sized view (y down).
+    /// The strokes are converted to filled outlines: some icon renderers (the legacy .icns that
+    /// the About panel and Safari's extension list use) fill open stroked paths solid.
     static func svg(canvas: CGFloat, box: CGRect) -> String {
         let s = min(box.width / frame.width, box.height / frame.height)
         let ox = box.midX - frame.midX * s, oy = box.midY - frame.midY * s
-        func f(_ v: CGFloat) -> String { String(format: "%.2f", v) }
-        func pt(_ q: CGPoint) -> String { "\(f(ox + q.x * s)) \(f(oy + q.y * s))" }
-        var d = ""
+        func map(_ q: CGPoint) -> CGPoint { CGPoint(x: ox + q.x * s, y: oy + q.y * s) }
+
+        let ink = CGMutablePath()
         for stroke in strokes {
+            let line = CGMutablePath()
             for seg in segments(stroke) {
                 switch seg {
-                case .move(let a): d += "M\(pt(a)) "
-                case .line(let a): d += "L\(pt(a)) "
-                case .quad(let c, let a): d += "Q\(pt(c)) \(pt(a)) "
+                case .move(let a): line.move(to: map(a))
+                case .line(let a): line.addLine(to: map(a))
+                case .quad(let c, let a): line.addQuadCurve(to: map(a), control: map(c))
                 }
             }
+            ink.addPath(line.copy(strokingWithWidth: lineWidth * s, lineCap: .round, lineJoin: .round, miterLimit: 10))
         }
-        let circles = dots.map { c, r in
-            "<circle cx=\"\(f(ox + c.x * s))\" cy=\"\(f(oy + c.y * s))\" r=\"\(f(r * s))\"/>"
-        }.joined(separator: "\n    ")
+        for (c, r) in dots {
+            let m = map(c)
+            ink.addEllipse(in: CGRect(x: m.x - r * s, y: m.y - r * s, width: 2 * r * s, height: 2 * r * s))
+        }
+
+        func f(_ v: CGFloat) -> String { String(format: "%.2f", v) }
+        func pt(_ q: CGPoint) -> String { "\(f(q.x)) \(f(q.y))" }
+        var d = ""
+        ink.applyWithBlock { element in
+            let e = element.pointee, p = e.points
+            switch e.type {
+            case .moveToPoint: d += "M\(pt(p[0]))"
+            case .addLineToPoint: d += "L\(pt(p[0]))"
+            case .addQuadCurveToPoint: d += "Q\(pt(p[0])) \(pt(p[1]))"
+            case .addCurveToPoint: d += "C\(pt(p[0])) \(pt(p[1])) \(pt(p[2]))"
+            case .closeSubpath: d += "Z"
+            @unknown default: break
+            }
+        }
         let w = f(canvas)
         return """
         <svg xmlns="http://www.w3.org/2000/svg" width="\(w)" height="\(w)" viewBox="0 0 \(w) \(w)">
-          <path d="\(d.trimmingCharacters(in: .whitespaces))" fill="none" stroke="#000" stroke-width="\(f(lineWidth * s))" stroke-linecap="round" stroke-linejoin="round"/>
-          <g fill="#000">
-            \(circles)
-          </g>
+          <path d="\(d)" fill="#000"/>
         </svg>
 
         """
@@ -258,27 +275,34 @@ try! """
 """.write(toFile: "Tabby/Assets.xcassets/Contents.json", atomically: true, encoding: .utf8)
 print("wrote \(iconDir), \(menuDir)")
 
-// MARK: 3. Safari extension icons, rendered from the Icon Composer document.
+// MARK: 3. Safari extension icons and the README's copy, rendered from the Icon Composer document.
+// ictool draws the icon edge to edge; macOS draws app icons inside a margin (the body is about 80%
+// of the canvas), so these are inset the same way to match the app icon everywhere.
 
 let ictool = "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool"
-for size in [48, 96, 128, 256, 512] {
+let bodyFraction: CGFloat = 0.8
+
+func exportIcon(size: Int, to path: String) {
+    let body = Int((CGFloat(size) * bodyFraction).rounded())
+    let tmp = NSTemporaryDirectory() + "tabby-icon-\(size).png"
     let p = Process()
     p.executableURL = URL(fileURLWithPath: ictool)
-    p.arguments = [iconDir, "--export-image", "--output-file", "TabbyExtension/Resources/icon-\(size).png",
+    p.arguments = [iconDir, "--export-image", "--output-file", tmp,
                    "--platform", "macOS", "--rendition", "Default",
-                   "--width", "\(size)", "--height", "\(size)", "--scale", "1"]
+                   "--width", "\(body)", "--height", "\(body)", "--scale", "1"]
     p.standardOutput = FileHandle.nullDevice
     try! p.run(); p.waitUntilExit()
+    let image = NSImage(contentsOfFile: tmp)!
+    let rep = render(CGSize(width: size, height: size)) { _ in
+        let inset = CGFloat(size - body) / 2
+        image.draw(in: NSRect(x: inset, y: inset, width: CGFloat(body), height: CGFloat(body)))
+    }
+    write(rep, path)
+    try? fm.removeItem(atPath: tmp)
 }
-print("wrote extension icons")
 
-// MARK: 4. The README's copy of the icon.
-
-let readme = Process()
-readme.executableURL = URL(fileURLWithPath: ictool)
-readme.arguments = [iconDir, "--export-image", "--output-file", "docs/icon.png",
-                    "--platform", "macOS", "--rendition", "Default",
-                    "--width", "256", "--height", "256", "--scale", "1"]
-try! fm.createDirectory(atPath: "docs", withIntermediateDirectories: true)
-try! readme.run(); readme.waitUntilExit()
-print("wrote docs/icon.png")
+for size in [48, 96, 128, 256, 512] {
+    exportIcon(size: size, to: "TabbyExtension/Resources/icon-\(size).png")
+}
+exportIcon(size: 256, to: "docs/icon.png")
+print("wrote extension icons and docs/icon.png")
