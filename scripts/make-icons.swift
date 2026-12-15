@@ -167,7 +167,8 @@ func centredBox(canvas: CGFloat, widthFraction: CGFloat) -> CGRect {
     return CGRect(x: (canvas - w) / 2, y: (canvas - h) / 2, width: w, height: h)
 }
 
-// MARK: 1. Icon Composer document: the cat as a vector glass layer, blue on cream.
+// MARK: 1. Icon Composer document: the cat as a flat vector layer, blue on cream. Glass lighting
+// (specular rim, shadow) is off for it: on thin open strokes it reads as a blurry halo.
 // Every appearance uses the same colours so the app, the extension and the README all match.
 
 let cream = "srgb:0.98039,0.94510,0.90196,1.00000"   // #FAF1E6
@@ -202,10 +203,12 @@ try! """
           "name" : "cat"
         }
       ],
+      "lighting" : "individual",
       "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.35
+        "kind" : "none",
+        "opacity" : 0.5
       },
+      "specular" : false,
       "translucency" : {
         "enabled" : false,
         "value" : 0.5
@@ -304,5 +307,5 @@ func exportIcon(size: Int, to path: String) {
 for size in [48, 96, 128, 256, 512] {
     exportIcon(size: size, to: "TabbyExtension/Resources/icon-\(size).png")
 }
-exportIcon(size: 256, to: "docs/icon.png")
+exportIcon(size: 512, to: "docs/icon.png")   // shown at 128 pt: sharp on Retina
 print("wrote extension icons and docs/icon.png")

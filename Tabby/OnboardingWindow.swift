@@ -128,7 +128,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
     // MARK: Pages
 
     private func welcomePage() {
-        let icon = NSImageView(image: NSApp.applicationIconImage)
+        let icon = NSImageView(image: AppInfo.icon)
         icon.widthAnchor.constraint(equalToConstant: 112).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 112).isActive = true
         body.addArrangedSubview(icon)

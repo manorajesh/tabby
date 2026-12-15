@@ -52,6 +52,14 @@ enum AppInfo {
         Bundle.main.object(forInfoDictionaryKey: key) as? String
     }
 
+    /// The app icon as the system renders it, sharp at any size (the bundle's legacy .icns, which
+    /// `NSApp.applicationIconImage` falls back to, stops at 256 px).
+    static var icon: NSImage {
+        let image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+        image.size = NSSize(width: 512, height: 512)   // nominally 32 pt, which views won't scale up
+        return image
+    }
+
     static var version: String { info("CFBundleShortVersionString") ?? "?" }
     static var build: String { info("CFBundleVersion") ?? "?" }
     static var commit: String { info("TabbyCommit") ?? "unknown" }
@@ -96,6 +104,7 @@ enum AppInfo {
         NSApp.activate()
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "tabby",
+            .applicationIcon: icon,
             .applicationVersion: version,
             .version: "Build \(build)",
             .credits: credits,
