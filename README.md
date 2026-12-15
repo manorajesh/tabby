@@ -1,53 +1,97 @@
-# Tabby
+<p align="center">
+  <img src="docs/icon.png" width="128" height="128" alt="Tabby icon">
+</p>
 
-Arc-style most-recently-used tab switching for Safari (macOS 26+, built and tested on macOS 27.3 / Safari 27.3).
+<h1 align="center">Tabby</h1>
 
-- **Control-Tab, released quickly:** go back to the previous tab. Repeat to toggle between two tabs.
-- **Control-Tab, keep holding Control:** a Liquid Glass switcher shows your 5 most recent tabs in the
-  current window. Press Tab / Shift-Tab to move (or hold them to keep cycling), release Control to
-  switch, press Esc to cancel. Moving the pointer over a tab selects it; clicking one switches to it
-  right away.
-- Each window has its own recent-tab list.
+<p align="center">Arc-style recent-tab switching for Safari.</p>
+
+<p align="center">
+  <a href="https://github.com/manorajesh/tabby/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/manorajesh/tabby/build.yml?branch=main&label=build" alt="Build"></a>
+  <a href="https://github.com/manorajesh/tabby/releases/latest"><img src="https://img.shields.io/github/v/release/manorajesh/tabby" alt="Latest release"></a>
+  <a href="https://github.com/manorajesh/tabby/releases"><img src="https://img.shields.io/github/downloads/manorajesh/tabby/total" alt="Downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/manorajesh/tabby" alt="MIT license"></a>
+  <br>
+  <img src="https://img.shields.io/badge/macOS-26%2B-000000?logo=apple&logoColor=white" alt="macOS 26+">
+  <img src="https://img.shields.io/badge/Safari-26%2B-0FB5EE?logo=safari&logoColor=white" alt="Safari 26+">
+  <img src="https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white" alt="Swift">
+  <img src="https://img.shields.io/github/last-commit/manorajesh/tabby" alt="Last commit">
+</p>
+
+<p align="center">
+  <img src="docs/screenshot-light.png" alt="Tabby's switcher over a light page">
+  <img src="docs/screenshot-dark.png" alt="Tabby's switcher over a dark page">
+</p>
+
+## What it does
+
+- **Tap Control-Tab** to jump back to your last tab. Tap again to flip between the two.
+- **Hold Control and press Tab** to open the switcher showing your five most recent tabs. Press Tab or
+  Shift-Tab to move through them, or hold the key to keep cycling. Let go of Control to switch, or press
+  Esc to cancel. You can also point at a tab, or click it.
+- Each window keeps its own list. Other apps keep their own Control-Tab.
+
+Tabby is a native menu bar app that uses about 20 MB of memory. It needs no Accessibility or Input
+Monitoring permission.
 
 ## Install
 
+1. Download `Tabby-x.y.z.zip` from the [latest release](https://github.com/manorajesh/tabby/releases/latest),
+   unzip it and move **Tabby** to Applications.
+2. Open Tabby. It isn't notarized yet, so the first time macOS will block it: go to **System Settings →
+   Privacy & Security** and click **Open Anyway**.
+3. Follow the setup guide. It walks you through:
+   - turning on the Safari extension and allowing it on every website, which it needs for tab previews;
+   - letting Tabby control Safari, which makes switching faster (optional).
+
+The guide is also in the menu bar, under the cat.
+
+**Don't see Tabby in Safari's extension list?** In Safari Settings → Advanced, turn on "Show features
+for web developers", then turn on Developer → "Allow unsigned extensions".
+
+## Build from source
+
+You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
 ```sh
-./scripts/install.sh   # needs Xcode and xcodegen (brew install xcodegen)
+./scripts/install.sh   # builds Release, installs to /Applications and opens it
 ```
 
-This builds a Release copy, installs it to `/Applications/Tabby.app`, launches it and registers it as a
-login item. Then:
-
-1. Safari → Settings → Extensions → turn on **Tabby** and choose **Always Allow on Every Website**
-   (needed for tab thumbnails).
-2. Press Control-Tab in Safari once and allow **"Tabby wants to control Safari"**. This lets Tabby
-   switch tabs about 30 ms faster than messaging the extension. If you deny it, Tabby still works
-   through the extension.
-
-Tabby needs no Accessibility or Input Monitoring permission.
+The project is signed with my team ID. To build with your own, replace `48Y89F7LDM` (in `project.yml`,
+`Shared/TabbyShared.swift` and the two `.entitlements` files) with your team ID.
 
 ## How it works
 
-| Piece | Job |
-|---|---|
-| `TabbyExtension/Resources/background.js` | Tracks the most recently used tabs per window, captures thumbnails with `tabs.captureVisibleTab`, reads each page's declared favicon (Safari doesn't expose `favIconUrl`), and sends it all to the native handler. |
-| `TabbyExtension/SafariWebExtensionHandler.swift` | Writes `state/<profile>.json` and downscaled `thumbs/*.jpg` into the App Group container, then posts a Darwin notification. |
-| `Tabby/KeyTap.swift` | Registers Control-Tab and Control-Shift-Tab as system hot keys only while Safari is frontmost, so other apps keep their own Control-Tab. Polls the Control key only while a switch is in progress. |
-| `Tabby/SwitchController.swift` | The quick-switch vs. overlay state machine. |
-| `Tabby/OverlayPanel.swift` | A non-activating panel styled after the macOS app switcher: its Liquid Glass (a private `NSGlassEffectView` variant, in a window forced to active appearance so the glass keeps its specular rim and refraction; falls back to public clear glass) with a tint that adapts to the page behind, a frosted-tint highlight (no glass edges) hugging the selected thumbnail, and a drop shadow drawn from one cached stretchable image. `Metrics.scale` sizes the whole overlay. |
-| `Tabby/SafariBridge.swift` | Switches tabs with raw Apple Events (no AppleScript compiler, which would load XProtect's ~12 MB rule cache), falling back to `SFSafariApplication.dispatchMessage`. Also provides the focused window frame. |
+A Safari Web Extension records each window's recent tabs, captures thumbnails and finds favicons. It
+passes them to the app through a shared App Group container. The app registers Control-Tab as a hot
+key only while Safari is frontmost, draws the switcher with Liquid Glass, and switches tabs with Apple
+Events (falling back to the extension).
 
-Timing knobs, in milliseconds:
+| File | Job |
+|---|---|
+| `TabbyExtension/Resources/background.js` | Recent tabs per window, thumbnails, favicons |
+| `TabbyExtension/SafariWebExtensionHandler.swift` | Writes state and thumbnails to the App Group |
+| `Tabby/KeyTap.swift` | Control-Tab hot keys, Control release |
+| `Tabby/SwitchController.swift` | Quick switch vs. switcher |
+| `Tabby/OverlayPanel.swift` | The switcher |
+| `Tabby/SafariBridge.swift` | Switching tabs, Safari window frame |
+| `Tabby/OnboardingWindow.swift` | Setup guide |
+
+The switcher's glass matches the macOS app switcher by using two private AppKit details: a glass
+variant and an always-active window appearance. If a future macOS removes them, Tabby falls back to
+standard clear glass.
+
+To tune the timing, in milliseconds:
 
 ```sh
-defaults write dev.mano.tabby releaseGraceMs 90   # Tab released, Control held → overlay after this
-defaults write dev.mano.tabby holdDelayMs 220     # Tab still held → overlay after this
+defaults write dev.mano.tabby releaseGraceMs 90   # Tab released, Control held: show the switcher after this
+defaults write dev.mano.tabby holdDelayMs 220     # Tab held down: show the switcher after this
 ```
 
 Logs: `log stream --predicate 'subsystem BEGINSWITH "dev.mano.tabby"'`
 
-## Icons
+Icons come from one vector drawing: `swift scripts/make-icons.swift` regenerates them all.
 
-`swift scripts/make-icons.swift` regenerates every icon from a vector redraw of the cat sketch
-(`Art/tabby-cat-source.png` is only the tracing reference): the Icon Composer document
-`Tabby/AppIcon.icon` (SVG layer), the menu bar template image, and the Safari extension icons.
+## License
+
+[MIT](LICENSE)
