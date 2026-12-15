@@ -1,0 +1,161 @@
+import AppKit
+import Carbon.HIToolbox
+
+/// Control-Tab handling without Input Monitoring or Accessibility: Control-Tab and
+/// Control-Shift-Tab are registered as system hot keys only while Safari is frontmost (so every
+/// other app keeps its own Control-Tab), and the Control key is polled only while a switch is in
+/// progress. Everything runs on the main thread.
+final class KeyTap {
+    enum Action {
+        case begin(reverse: Bool)
+        case step(reverse: Bool, isRepeat: Bool)
+        case tabReleased
+        case commit
+        case cancel
+    }
+
+    private let onAction: (Action) -> Void
+    private var handler: EventHandlerRef?
+    private var tabRefs: [EventHotKeyRef] = []
+    private var escapeRef: EventHotKeyRef?
+    private var modifierPoll: DispatchSourceTimer?
+    private var repeatTimer: Timer?
+
+    private(set) var inSession = false
+    private var safariFrontmost = false
+    private var ready = false
+
+    private static let signature: OSType = 0x5442_4259 // 'TBBY'
+    private enum ID: UInt32 { case tab = 1, shiftTab, escape }
+
+    init(onAction: @escaping (Action) -> Void) {
+        self.onAction = onAction
+        installHandler()
+    }
+
+    var isActive: Bool { !tabRefs.isEmpty }
+
+    func setSafariFrontmost(_ value: Bool) {
+        safariFrontmost = value
+        if !value, inSession { end(); onAction(.cancel) }
+        updateRegistration()
+    }
+
+    func setReady(_ value: Bool) {
+        ready = value
+        updateRegistration()
+    }
+
+    /// Ends the session from outside, e.g. after a click on the overlay.
+    func endSession() { end() }
+
+    // MARK: Hot keys
+
+    private func installHandler() {
+        var types = [
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
+        ]
+        InstallEventHandler(GetEventDispatcherTarget(), { _, event, userData in
+            guard let event, let userData else { return OSStatus(eventNotHandledErr) }
+            var hotKey = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKey)
+            let me = Unmanaged<KeyTap>.fromOpaque(userData).takeUnretainedValue()
+            let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            me.hotKey(ID(rawValue: hotKey.id), pressed: pressed)
+            return noErr
+        }, types.count, &types, Unmanaged.passUnretained(self).toOpaque(), &handler)
+    }
+
+    private func register(_ key: Int, _ modifiers: Int, _ id: ID) -> EventHotKeyRef? {
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(UInt32(key), UInt32(modifiers), EventHotKeyID(signature: Self.signature, id: id.rawValue),
+                                         GetEventDispatcherTarget(), 0, &ref)
+        if status != noErr { log.error("RegisterEventHotKey \(id.rawValue) failed: \(status)") }
+        return ref
+    }
+
+    private func updateRegistration() {
+        let want = safariFrontmost && ready
+        if want, tabRefs.isEmpty {
+            tabRefs = [register(kVK_Tab, controlKey, .tab), register(kVK_Tab, controlKey | shiftKey, .shiftTab)]
+                .compactMap { $0 }
+        } else if !want, !tabRefs.isEmpty, !inSession {
+            tabRefs.forEach { UnregisterEventHotKey($0) }
+            tabRefs = []
+        }
+    }
+
+    private func hotKey(_ id: ID?, pressed: Bool) {
+        guard let id else { return }
+        switch (id, pressed) {
+        case (.tab, true), (.shiftTab, true):
+            let reverse = id == .shiftTab
+            if inSession {
+                onAction(.step(reverse: reverse, isRepeat: false))
+            } else {
+                begin()
+                onAction(.begin(reverse: reverse))
+            }
+            startRepeat(reverse: reverse)
+        case (.tab, false), (.shiftTab, false):
+            stopRepeat()
+            if inSession { onAction(.tabReleased) }
+        case (.escape, true):
+            guard inSession else { return }
+            end()
+            onAction(.cancel)
+        case (.escape, false):
+            break
+        }
+    }
+
+    // MARK: Session
+
+    private func begin() {
+        inSession = true
+        escapeRef = register(kVK_Escape, controlKey, .escape)
+        // Control's release is what commits; poll it only while a switch is in progress.
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8), leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self, self.inSession else { return }
+            if !CGEventSource.flagsState(.combinedSessionState).contains(.maskControl) {
+                self.end()
+                self.onAction(.commit)
+            }
+        }
+        timer.resume()
+        modifierPoll = timer
+    }
+
+    private func end() {
+        inSession = false
+        stopRepeat()
+        modifierPoll?.cancel()
+        modifierPoll = nil
+        if let escapeRef { UnregisterEventHotKey(escapeRef) }
+        escapeRef = nil
+        updateRegistration()
+    }
+
+    /// Hot keys don't auto-repeat, so holding Tab is emulated at the user's key repeat rate.
+    private func startRepeat(reverse: Bool) {
+        stopRepeat()
+        let interval = max(NSEvent.keyRepeatInterval, 0.03)
+        repeatTimer = Timer.scheduledTimer(withTimeInterval: NSEvent.keyRepeatDelay, repeats: false) { [weak self] _ in
+            guard let self, self.inSession else { return }
+            self.onAction(.step(reverse: reverse, isRepeat: true))
+            self.repeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+                guard let self, self.inSession else { return }
+                self.onAction(.step(reverse: reverse, isRepeat: true))
+            }
+        }
+    }
+
+    private func stopRepeat() {
+        repeatTimer?.invalidate()
+        repeatTimer = nil
+    }
+}
