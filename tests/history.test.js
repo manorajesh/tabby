@@ -1,0 +1,113 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const source = require("node:fs").readFileSync(__dirname + "/../TabbyExtension/Resources/background.js", "utf8");
+const tab = (id, active = false, windowId = 1) => ({ id, windowId, active, index: id - 1 });
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+async function setup() {
+    const events = {};
+    function api(name) {
+        return new Proxy({}, { get(obj, key) {
+            if (key.startsWith("on")) return { addListener(fn) { events[name + "." + key] = fn; } };
+            return obj[key];
+        } });
+    }
+    const tabs = api("tabs"), windows = api("windows");
+    const initial = [tab(1, true), tab(2)];
+    const updates = [];
+    let state;
+    windows.getAll = async () => [{ id: 1, tabs: initial, focused: true }];
+    tabs.query = async () => [];
+    tabs.update = async id => updates.push(id);
+    const runtime = {
+        connectNative: () => api("port"),
+        async sendNativeMessage(_, message) { if (message.type === "state") state = message; },
+    };
+    const ctx = vm.createContext({ browser: { tabs, windows, runtime }, setTimeout: () => 1, clearTimeout() {} });
+    vm.runInContext(source, ctx);
+    await settle();
+    return {
+        events, tabs, updates,
+        create: events["tabs.onCreated"],
+        activate: (tabId, windowId = 1) => events["tabs.onActivated"]({ tabId, windowId }),
+        ids(windowId = 1) {
+            vm.runInContext("flush()", ctx);
+            return Array.from(state.windows.find(w => w.id === windowId)?.tabs || [], t => t.id);
+        },
+    };
+}
+
+test("startup, blank foreground creation, navigation and duplicate events", async () => {
+    const { ids, create, activate, events } = await setup();
+    events["tabs.onUpdated"](2, { title: "Existing" }, tab(2));
+    assert.deepEqual(ids(), [1]);
+    create(tab(3, true));
+    assert.deepEqual(ids(), [3, 1]);
+    activate(3);
+    create(tab(3, true));
+    events["tabs.onUpdated"](3, { url: "https://example.org" }, tab(3, true));
+    assert.deepEqual(ids(), [3, 1]);
+});
+
+test("activation without metadata, late creation and background children", async () => {
+    const { ids, create, activate } = await setup();
+    activate(3);
+    assert.deepEqual(ids(), [3, 1]);
+    create(tab(3));
+    create({ ...tab(4), openerTabId: 3 });
+    create(tab(5));
+    assert.deepEqual(ids(), [3, 5, 4, 1]);
+    activate(4);
+    assert.deepEqual(ids(), [4, 3, 5, 1]);
+});
+
+test("new windows, moved tabs and replacements", async () => {
+    const { ids, events, tabs } = await setup();
+    events["windows.onCreated"]({ id: 7, tabs: [tab(4, true, 7), tab(5, false, 7)] });
+    assert.deepEqual(ids(7), [4, 5]);
+    events["tabs.onDetached"](2, { oldWindowId: 1 });
+    tabs.query = async () => [tab(2, true, 7)];
+    events["tabs.onAttached"](2, { newWindowId: 7 });
+    await settle();
+    assert.deepEqual(ids(7), [2, 4, 5]);
+    assert.deepEqual(ids(), [1]);
+    tabs.query = async () => [];
+    events["tabs.onReplaced"](6, 4);
+    assert.deepEqual(ids(7), [2, 6, 5]);
+});
+
+test("update-only creation, background batch, history limit and closing", async () => {
+    const { ids, create, events, updates } = await setup();
+    events["tabs.onUpdated"](3, {}, tab(3, true));
+    assert.deepEqual(ids(), [3, 1]);
+    for (let id = 4; id <= 21; id++) create(tab(id));
+    assert.equal(ids().length, 16);
+    events["tabs.onRemoved"](21, { windowId: 1 });
+    assert.deepEqual(updates, []);
+    events["tabs.onRemoved"](3, { windowId: 1 });
+    assert.deepEqual(updates, [20]);
+});
+
+test("Safari selecting a neighbour before reporting the close preserves history", async () => {
+    const { ids, activate, create, events, updates } = await setup();
+    create(tab(3, true));
+    activate(2);
+    events["tabs.onRemoved"](3, { windowId: 1 });
+    assert.deepEqual(updates, [1]);
+    assert.deepEqual(ids(), [1]);
+});
+
+test("late active flag and a newer activation during a pending query", async () => {
+    const { ids, create, activate, tabs } = await setup();
+    tabs.query = async () => [tab(1), tab(3, true)];
+    create(tab(3));
+    await settle();
+    assert.deepEqual(ids(), [3, 1]);
+    tabs.query = async () => [tab(4, true)];
+    create(tab(4));
+    activate(1);
+    await settle();
+    assert.deepEqual(ids(), [1, 3, 4]);
+});

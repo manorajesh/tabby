@@ -4,7 +4,7 @@ import ServiceManagement
 /// The first-launch guide: turns on the Safari extension, website access and Safari control,
 /// one step at a time, with each permission's live state. Also reachable from the menu bar.
 final class OnboardingWindow: NSWindowController, NSWindowDelegate {
-    private enum Step: Int, CaseIterable { case welcome, safariExtension, safariControl, done }
+    private enum Step: Int, CaseIterable { case welcome, safariExtension, safariControl, profiles, done }
 
     private let bridge: SafariBridge
     private let onClose: () -> Void
@@ -100,6 +100,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
         case .welcome: welcomePage()
         case .safariExtension: extensionPage()
         case .safariControl: controlPage()
+        case .profiles: profilesPage()
         case .done: donePage()
         }
         backButton.isHidden = step == .welcome
@@ -134,8 +135,8 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
         body.addArrangedSubview(icon)
         body.addArrangedSubview(title("Welcome to tabby"))
         body.addArrangedSubview(text(
-            "tabby brings Arc-style recent-tab switching to Safari. Tap Control-Tab to jump back to "
-            + "your last tab, or hold Control and keep pressing Tab to pick from your recent tabs."))
+            "Give Safari two of Arc’s shortcuts. Press Control-Tab to return to your last tab "
+            + "or Control-1 through Control-9 to switch profiles in place."))
         body.addArrangedSubview(text("Setup takes about a minute.", secondary: true))
     }
 
@@ -164,12 +165,26 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
 
     private func controlPage() {
         body.addArrangedSubview(symbol("bolt.fill"))
-        body.addArrangedSubview(title("Let tabby switch tabs instantly"))
+        body.addArrangedSubview(title("Let tabby control Safari"))
         body.addArrangedSubview(text(
-            "tabby switches tabs fastest by asking Safari directly. macOS will ask you once. "
-            + "Without it, tabby still works, just a little slower."))
+            "Safari control lets tabby switch profiles and makes tab switching faster. "
+            + "If you skip this step, you can still switch tabs with the extension."))
         body.addArrangedSubview(controlButton)
         body.addArrangedSubview(rows([controlRow]))
+    }
+
+    private func profilesPage() {
+        body.addArrangedSubview(symbol("person.2"))
+        body.addArrangedSubview(title("Use profiles like Arc spaces"))
+        body.addArrangedSubview(text(
+            "If you use Safari profiles, press Control-1 through Control-9 to switch between them. "
+            + "Your tabs stay open in each profile’s window."))
+        body.addArrangedSubview(steps([
+            "In Safari Settings → Profiles, enable tabby for each profile you use.",
+            "Open a website in each profile so tabby can recognize it.",
+            "In tabby → Settings → Profiles, drag names to assign shortcuts or turn Profile Shortcuts off.",
+        ]))
+        body.addArrangedSubview(text("Turning shortcuts off brings back hidden windows.", secondary: true))
     }
 
     private func donePage() {

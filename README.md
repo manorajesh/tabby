@@ -4,7 +4,7 @@
 
 <h1 align="center">tabby</h1>
 
-<p align="center">Arc-style recent-tab switching for Safari.</p>
+<p align="center">Arc-ify Safari with recent tabs and profile shortcuts.</p>
 
 <p align="center">
   <a href="https://github.com/manorajesh/tabby/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/manorajesh/tabby/build.yml?branch=main&label=build" alt="Build"></a>
@@ -29,12 +29,15 @@
 - **Hold Control and press Tab** to open the switcher showing your recent tabs. Press Tab or
   Shift-Tab to move through them, or hold the key to keep cycling. Let go of Control to switch, or press
   Esc to cancel. You can also point at a tab, or click it.
-- Each window keeps its own list, built from the tabs you actually visit. Links you open in the
-  background (Command-click) join it right behind the current tab. Until you've visited two tabs,
-  Control-Tab works as it normally does in Safari. Other apps keep their own Control-Tab.
+- **Control-1 through Control-9** switches Safari profiles in place, like Arc spaces.
+  [Set up your profiles](#profiles) and choose their order.
+- Each window starts with its active tab. New foreground tabs go first. Background tabs go just
+  behind the current tab, newest first. Older tabs already open at startup join when selected.
+  The shortcuts apply only while Safari is in front.
 - **Closing a tab** takes you back to the tab you were on before it, not the one next to it.
-- **Settings**, in the menu bar under the cat: how many recent tabs to show (2 to 16, default 5) and the
-  switcher's size. The switcher fits itself to your Safari window, wrapping into rows when needed.
+- Under the cat in the menu bar, open **Settings** to choose how many tabs to show (2 to 16,
+  default 5). Drag **Switcher size** for a live preview with sample tabs. The switcher wraps
+  into rows to fit your window.
 
 tabby is a native menu bar app that uses about 20 MB of memory and no CPU while idle (see
 [Performance](#performance)). It needs no Accessibility or Input Monitoring permission.
@@ -45,14 +48,38 @@ tabby is a native menu bar app that uses about 20 MB of memory and no CPU while 
    unzip it and move **tabby** to Applications.
 2. Open tabby. It isn't notarized yet, so the first time macOS will block it: go to **System Settings →
    Privacy & Security** and click **Open Anyway**.
-3. Follow the setup guide. It walks you through:
-   - turning on the Safari extension and allowing it on every website, which it needs for tab previews;
-   - letting tabby control Safari, which makes switching faster (optional).
+3. Follow the setup guide. Enable the Safari extension and allow website access for previews.
+   Allow Safari control for profile shortcuts and faster tab switching. You can still switch tabs
+   through the extension if you skip that permission.
 
 The guide is also in the menu bar, under the cat.
 
 **Don't see tabby in Safari's extension list?** In Safari Settings → Advanced, turn on "Show features
 for web developers", then turn on Developer → "Allow unsigned extensions".
+
+## Profiles
+
+1. In **Safari → Settings → Profiles**, enable tabby for each profile you want to switch to.
+   Visit a website in each profile so tabby can match names to windows.
+2. In **tabby → Settings → Profiles**, drag names by their grips to assign **⌃1** through **⌃9**.
+   The default profile starts first. Your order is saved.
+3. Press a shortcut in Safari. tabby brings that profile’s last window forward at the same
+   size and position, opening one if needed. The outgoing window stays hidden with its tabs,
+   scroll positions and media intact. Audio can keep playing.
+
+Profile Shortcuts are on by default. Turn them off or quit tabby to show hidden windows.
+Safari may also show them again on restart. If a shortcut switches desktops, check Mission
+Control shortcuts in System Settings → Keyboard → Keyboard Shortcuts.
+
+## Which tabs join history?
+
+- New tabs reported by Safari include Command-T, the plus button, links, script-opened tabs,
+  duplicates, reopened tabs, bookmarks, external links and extension-created tabs. A new window
+  has its own history. Start Pages can appear without a screenshot.
+- Tabs dragged between windows join the destination list. Reordering within one window keeps
+  history intact. When Safari replaces a tab ID, the replacement inherits its place.
+- Navigation in the same tab doesn’t add another entry. A blocked popup creates no tab.
+  Safari must expose a tab to the extension for tabby to track it, including in Private Browsing.
 
 ## Build from source
 
@@ -76,7 +103,8 @@ Events (falling back to the extension).
 |---|---|
 | `TabbyExtension/Resources/background.js` | Recent tabs per window, thumbnails, favicons |
 | `TabbyExtension/SafariWebExtensionHandler.swift` | Writes state and thumbnails to the App Group |
-| `Tabby/KeyTap.swift` | Control-Tab hot keys, Control release |
+| `Tabby/KeyTap.swift` | Tab and profile shortcuts, Control release |
+| `Tabby/ProfileSwitcher.swift` | Profile order and Safari window switching |
 | `Tabby/SwitchController.swift` | Quick switch vs. switcher |
 | `Tabby/OverlayPanel.swift` | The switcher |
 | `Tabby/SafariBridge.swift` | Switching tabs, Safari window frame |
