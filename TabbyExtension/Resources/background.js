@@ -1,10 +1,8 @@
 // tabby background: tracks most-recently-used tabs per window, captures thumbnails,
 // mirrors both to tabby.app, and switches tabs on the app's command.
 //
-// History only holds tabs the user has actually visited since the extension started (each
-// window starts with just its active tab), so the switcher never offers tabs it can't rank.
-// Links opened in the background join it just behind the current tab. Closing the current tab
-// goes back to the previous one in history (like Arc), not to its neighbour.
+// Start with each window’s active tab, then track creations and activations. Background
+// tabs join just behind the current one. Closing the current tab goes back in history.
 "use strict";
 
 const APP_ID = "dev.mano.tabby";
@@ -13,14 +11,13 @@ const WINDOW_NONE = browser.windows.WINDOW_ID_NONE ?? -1;
 
 const mru = new Map();     // windowId -> [tabId], most recent first
 const tabs = new Map();    // tabId -> { id, windowId, title, url, favIconUrl, index }
-const visited = new Set(); // tabIds activated since the extension started
 let focusedWindowId = WINDOW_NONE;
 let focusedAt = 0;
 let profile = null;        // learned from the native handler's reply
 
 // Closing the current tab: Safari activates a neighbour, before or after reporting the removal.
 const CLOSE_WINDOW_MS = 600;
-const lastActivation = new Map(); // windowId -> { tabId, before: [tabId] (history before it), wasVisited, at }
+const lastActivation = new Map(); // windowId -> { tabId, before: [tabId] (history before it), at }
 const closing = new Map();        // windowId -> { target, until }: going back to target, ignore other activations
 
 // ---------- native messaging ----------
@@ -134,32 +131,61 @@ function detach(tabId, windowId) {
 }
 
 function touch(windowId, tabId) {
-    visited.add(tabId);
     detach(tabId, windowId);
     listFor(windowId).unshift(tabId);
     const t = tabs.get(tabId);
     if (t) t.windowId = windowId;
 }
 
-async function refreshIndexes(windowId) {
+// Creation and activation can arrive in either order, or independently. Never promote
+// an existing background tab just because its title or URL changed.
+function join(tab) {
+    remember(tab);
+    const ids = listFor(tab.windowId);
+    if (tab.active ? ids[0] === tab.id : ids.includes(tab.id)) return;
+    lastActivation.delete(tab.windowId);
+    if (tab.active) {
+        touch(tab.windowId, tab.id);
+        scheduleCapture(tab.windowId, tab.id, 250);
+    } else {
+        ids.splice(1, 0, tab.id);
+    }
+    scheduleFlush();
+}
+
+const refreshes = new Map();
+async function refreshIndexes(windowId, joinedId) {
+    const token = { joinedId };
+    refreshes.set(windowId, token);
     try {
-        for (const t of await browser.tabs.query({ windowId })) remember(t);
+        const list = await browser.tabs.query({ windowId });
+        if (refreshes.get(windowId) !== token) return;
+        for (const tab of list) {
+            if ((tab.id === token.joinedId && tab.active) || !tabs.has(tab.id)) join(tab);
+            else remember(tab);
+        }
         scheduleFlush();
-    } catch (_) {}
+    } catch (_) {
+        // The window may have closed.
+    } finally {
+        if (refreshes.get(windowId) === token) refreshes.delete(windowId);
+    }
 }
 
 async function seed() {
+    refreshes.clear();
+    lastActivation.clear();
+    closing.clear();
     mru.clear();
     tabs.clear();
-    visited.clear();
     const windows = await browser.windows.getAll({ populate: true });
     for (const w of windows) {
         const list = [...(w.tabs || [])];
         list.forEach(remember);
         // Only the active tab counts as visited; the rest join as they're activated.
         const active = list.find((t) => t.active);
-        mru.set(w.id, active ? [active.id] : []);
-        if (active) visited.add(active.id);
+        const ids = listFor(w.id);
+        if (active && !ids.includes(active.id)) ids.unshift(active.id);
         if (w.focused) { focusedWindowId = w.id; focusedAt = Date.now(); }
     }
     await send({ type: "reset" });
@@ -196,27 +222,32 @@ browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
     closing.delete(windowId);
     // Safari's neighbour after a close; tabby is switching back to `target` instead.
     if (pending && Date.now() < pending.until && tabId !== pending.target) return;
-    lastActivation.set(windowId, { tabId, before: [...listFor(windowId)], wasVisited: visited.has(tabId), at: Date.now() });
-    touch(windowId, tabId);
+    // A newer activation takes precedence over an in-flight creation snapshot.
+    const refresh = refreshes.get(windowId);
+    if (refresh) refresh.joinedId = null;
+    // A Start Page may be activated before Safari provides any tab metadata.
+    if (!tabs.has(tabId)) {
+        remember({ id: tabId, windowId, index: -1 });
+        refreshIndexes(windowId);
+    }
+    const ids = listFor(windowId);
+    if (ids[0] !== tabId) {
+        lastActivation.set(windowId, { tabId, before: [...ids], at: Date.now() });
+        touch(windowId, tabId);
+    }
     scheduleFlush();
     scheduleCapture(windowId, tabId, 250);
     if (!tabs.get(tabId)?.favIconUrl) probeIcon(tabId);
 });
 
 browser.tabs.onCreated.addListener((tab) => {
-    remember(tab);
-    // A tab opened in the background (Command-click, "Open Link in New Tab") joins the history
-    // just behind the current tab. Other new tabs join when first activated (onActivated).
-    const ids = mru.get(tab.windowId);
-    if (!tab.active && ids && ids.length > 0 && !ids.includes(tab.id)) {
-        visited.add(tab.id);
-        ids.splice(1, 0, tab.id);
-    }
-    refreshIndexes(tab.windowId);
+    join(tab);
+    refreshIndexes(tab.windowId, tab.id);
 });
 
 browser.tabs.onUpdated.addListener((tabId, change, tab) => {
-    remember(tab);
+    if (!tabs.has(tabId)) join(tab);
+    else remember(tab);
     if (inTop(tabId) && ("title" in change || "url" in change || "favIconUrl" in change)) scheduleFlush();
     if (change.status === "complete") {
         probeIcon(tabId);
@@ -226,9 +257,9 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
 
 browser.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
     if (!isWindowClosing) returnToPrevious(tabId, windowId);
+    lastActivation.delete(windowId);
     detach(tabId, windowId);
     tabs.delete(tabId);
-    visited.delete(tabId);
     if (isWindowClosing && listFor(windowId).length === 0) mru.delete(windowId);
     send({ type: "drop", tabIds: [tabId] });
     if (!isWindowClosing) refreshIndexes(windowId);
@@ -247,7 +278,6 @@ function returnToPrevious(tabId, windowId) {
         neighbour = last.tabId;
         ids.length = 0;
         ids.push(...last.before.filter((id) => tabs.has(id)));
-        if (!last.wasVisited) visited.delete(neighbour);
     } else if (ids[0] !== tabId) {
         return; // a background tab
     }
@@ -263,27 +293,43 @@ function returnToPrevious(tabId, windowId) {
 browser.tabs.onMoved.addListener((_tabId, { windowId }) => refreshIndexes(windowId));
 
 browser.tabs.onDetached.addListener((tabId, { oldWindowId }) => {
+    lastActivation.delete(oldWindowId);
     detach(tabId, oldWindowId);
     refreshIndexes(oldWindowId);
 });
 
 browser.tabs.onAttached.addListener((tabId, { newWindowId }) => {
-    const ids = listFor(newWindowId);
-    if (visited.has(tabId) && !ids.includes(tabId)) ids.push(tabId);
-    refreshIndexes(newWindowId);
+    const tab = tabs.get(tabId);
+    if (tab && !listFor(newWindowId).includes(tabId)) join({ ...tab, windowId: newWindowId, index: -1 });
+    refreshIndexes(newWindowId, tabId);
 });
 
 if (browser.tabs.onReplaced) {
     browser.tabs.onReplaced.addListener((added, removed) => {
+        const old = tabs.get(removed);
         for (const ids of mru.values()) {
             const i = ids.indexOf(removed);
-            if (i > -1) ids[i] = added;
+            if (i === -1) continue;
+            if (ids.includes(added)) ids.splice(i, 1);
+            else ids[i] = added;
         }
-        if (visited.delete(removed)) visited.add(added);
         tabs.delete(removed);
-        browser.tabs.get(added).then((t) => { remember(t); scheduleFlush(); }, () => {});
+        send({ type: "drop", tabIds: [removed] });
+        if (old) {
+            lastActivation.delete(old.windowId);
+            if (!tabs.has(added)) remember({ ...old, id: added });
+            refreshIndexes(old.windowId);
+        } else {
+            browser.tabs.get(added).then(join, () => {});
+        }
+        scheduleFlush();
     });
 }
+
+browser.windows.onCreated.addListener((window) => {
+    for (const tab of window.tabs || []) join(tab);
+    refreshIndexes(window.id);
+});
 
 browser.windows.onFocusChanged.addListener((windowId) => {
     focusedWindowId = windowId;
@@ -292,6 +338,9 @@ browser.windows.onFocusChanged.addListener((windowId) => {
 });
 
 browser.windows.onRemoved.addListener((windowId) => {
+    refreshes.delete(windowId);
+    lastActivation.delete(windowId);
+    closing.delete(windowId);
     mru.delete(windowId);
     scheduleFlush();
 });

@@ -12,8 +12,8 @@ settings:
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     SWIFT_VERSION: "5.0"
     ENABLE_HARDENED_RUNTIME: YES
-    MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "1.3.0"
+    CURRENT_PROJECT_VERSION: "4"
     DEAD_CODE_STRIPPING: YES
     GENERATE_INFOPLIST_FILE: NO
 targets:
@@ -41,7 +41,7 @@ targets:
         LSUIElement: true
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         LSApplicationCategoryType: public.app-category.productivity
-        NSAppleEventsUsageDescription: tabby switches Safari tabs directly, which is faster.
+        NSAppleEventsUsageDescription: tabby controls Safari to switch profiles and speed up tab switching.
         NSHumanReadableCopyright: "© 2026 Mano Rajesh. MIT License."
         TabbyCommit: TABBY_COMMIT
         TabbyBuildDate: TABBY_BUILD_DATE

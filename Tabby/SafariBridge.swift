@@ -111,7 +111,7 @@ final class SafariBridge {
     /// since the extension last reported its position, the extension switches by tab id instead.
     func activate(tab: TabInfo, profile: String) {
         let start = DispatchTime.now()
-        if switchByIndex(tab.index + 1, expectedURL: tab.url) {
+        if tab.index >= 0, !tab.url.isEmpty, switchByIndex(tab.index + 1, expectedURL: tab.url) {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             log.debug("switched in \(ms, privacy: .public)ms")
             return

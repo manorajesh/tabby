@@ -143,7 +143,7 @@ final class OverlayPanel: NSPanel {
 
     // MARK: Presenting
 
-    func show(tabs: [TabInfo], profile: String, selected: Int, over windowFrame: NSRect, store: TabStore) {
+    func show(tabs: [TabInfo], profile: String, selected: Int, over windowFrame: NSRect, store: TabStore?) {
         count = min(tabs.count, Metrics.maxCards)
         guard count > 0 else { return }
         let m = Metrics.current
@@ -177,8 +177,8 @@ final class OverlayPanel: NSPanel {
             card.frame = NSRect(x: m.outerPadding + rowInset + CGFloat(column) * cardWidth,
                                 y: m.outerPadding + CGFloat(row) * cardHeight, width: cardWidth, height: cardHeight)
             card.layout(metrics: m, thumbHeight: thumbHeight)
-            card.configure(tab: tabs[i], thumbnail: store.thumbnail(profile: profile, tabID: tabs[i].id),
-                           favicon: store.favicons.image(for: tabs[i]))
+            card.configure(tab: tabs[i], thumbnail: store?.thumbnail(profile: profile, tabID: tabs[i].id),
+                           favicon: store?.favicons.image(for: tabs[i]) ?? sampleIcon(at: i, preview: store == nil))
         }
 
         setFrame(NSRect(x: origin.x - margin, y: origin.y - margin,
@@ -190,10 +190,27 @@ final class OverlayPanel: NSPanel {
         background.frame = NSRect(origin: .zero, size: size)
         host.frame = NSRect(origin: .zero, size: size)
         highlight.layer?.cornerRadius = m.highlightRadius
-        adaptGlass(to: store.thumbnail(profile: profile, tabID: tabs[0].id))
+        adaptGlass(to: store?.thumbnail(profile: profile, tabID: tabs[0].id))
         select(selected)
         orderFrontRegardless()
         isShown = true
+    }
+
+    private let examples = [("Start Page", "safari"), ("Maps", "map"), ("News", "newspaper"),
+                            ("Photos", "photo"), ("Music", "music.note")]
+
+    private func sampleIcon(at index: Int, preview: Bool) -> NSImage? {
+        guard preview else { return nil }
+        return NSImage(systemSymbolName: examples[index % examples.count].1, accessibilityDescription: nil)
+    }
+
+    func showPreview(over frame: NSRect) {
+        ignoresMouseEvents = true
+        level = .floating
+        let tabs = (0..<Settings.historySize).map { i in
+            TabInfo(id: i, title: examples[i % examples.count].0, url: "", index: i)
+        }
+        show(tabs: tabs, profile: "", selected: 1, over: frame, store: nil)
     }
 
     func refresh(tabs: [TabInfo], profile: String, store: TabStore) {
@@ -440,7 +457,8 @@ final class TabCardView: NSView {
 
     func configure(tab: TabInfo, thumbnail: CGImage?, favicon: NSImage?) {
         let fallback = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
-        title.stringValue = tab.title.isEmpty ? (URL(string: tab.url)?.host() ?? tab.url) : tab.title
+        let label = tab.title.isEmpty ? (URL(string: tab.url)?.host() ?? tab.url) : tab.title
+        title.stringValue = label.isEmpty || label == "about:blank" ? "New Tab" : label
         icon.image = favicon ?? fallback
         icon.contentTintColor = favicon == nil ? .secondaryLabelColor : nil
 

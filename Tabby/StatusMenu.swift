@@ -94,6 +94,26 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         settingsItems.forEach { $0.isHidden = !expanded }
     }
 
+    private var preview: OverlayPanel?
+    private var previewFrame: NSRect = .zero
+
+    private func previewSize(_ tracking: Bool) {
+        guard tracking else {
+            preview?.hide()
+            preview = nil
+            return
+        }
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) else { return }
+        previewFrame = screen.visibleFrame
+        if let frame = bridge.focusedWindow()?.frame, screen.frame.contains(NSPoint(x: frame.midX, y: frame.midY)) {
+            previewFrame = frame
+        }
+        preview = OverlayPanel()
+        preview?.showPreview(over: previewFrame)
+    }
+
+    func menuDidClose(_ menu: NSMenu) { previewSize(false) }
+
     private func makeSettingsItems() -> [NSMenuItem] {
         let enabled = bridge.extensionEnabled
         let history = SliderRow(
@@ -102,7 +122,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             format: { "\(Int($0))" }, onChange: { Settings.historySize = Int($0.rounded()) })
         let size = SliderRow(
             title: "Switcher size", range: Settings.overlayScaleRange, value: Settings.overlayScale, ticks: 0,
-            detent: 1, format: { "\(Int(($0 * 100).rounded()))%" }, onChange: { Settings.overlayScale = $0 })
+            detent: 1, format: { "\(Int(($0 * 20).rounded()) * 5)%" }, onChange: { [weak self] value in
+                let old = Settings.overlayScale
+                Settings.overlayScale = value
+                guard let self, old != Settings.overlayScale else { return }
+                preview?.showPreview(over: previewFrame)
+            })
+        size.slider.onTracking = { [weak self] in self?.previewSize($0) }
         let profiles = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
         profiles.indentationLevel = 1
         profiles.submenu = makeProfilesMenu()
@@ -249,13 +275,23 @@ final class DisclosureRow: NSView {
     }
 }
 
+final class TrackingSlider: NSSlider {
+    var onTracking: ((Bool) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onTracking?(true)
+        defer { onTracking?(false) }
+        super.mouseDown(with: event)
+    }
+}
+
 /// A labelled slider inside the menu, with its current value on the right. With tick marks it
 /// clicks (on a Force Touch trackpad) at each tick; with a `detent` it sticks there and clicks
 /// on arrival.
 final class SliderRow: NSView {
     private let title = NSTextField(labelWithString: "")
     private let value = NSTextField(labelWithString: "")
-    private let slider = NSSlider()
+    fileprivate let slider = TrackingSlider()
     private let format: (Double) -> String
     private let onChange: (Double) -> Void
     private let topInset: CGFloat
