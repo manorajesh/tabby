@@ -1,10 +1,15 @@
 import AppKit
+import SwiftUI
 
-/// The switcher overlay: a borderless, non-activating panel with a Liquid Glass background and
-/// a frosted-tint highlight around the selected thumbnail. Built once and reused.
+/// The switcher overlay: a borderless, non-activating panel hosting the SwiftUI switcher
+/// (`SwitcherView`). Built once and reused; it appears and disappears instantly.
+///
+/// The panel itself stays AppKit: SwiftUI can't make a window that never activates or takes focus
+/// from Safari, and tabby isn't the active app, so pointer tracking needs an always-active
+/// tracking area (`PointerView`).
 final class OverlayPanel: NSPanel {
     /// Every size in the switcher, for one value of the user's size setting.
-    struct Metrics {
+    struct Metrics: Equatable {
         /// What 100% looks like; the size setting multiplies it.
         static let baseScale: CGFloat = 1.21
         /// The most cards the switcher can show (the history setting's upper bound).
@@ -45,7 +50,7 @@ final class OverlayPanel: NSPanel {
             return CGSize(width: w, height: (w / thumbAspect).rounded())
         }
         /// Room around the glass for the drop shadow.
-        static let shadowMargin: CGFloat = ShadowView.shadowMargin
+        static let shadowMargin: CGFloat = SwitcherShadow.margin
 
         func thumbHeight(cardWidth: CGFloat) -> CGFloat { ((cardWidth - 2 * cardPadding) / thumbAspect).rounded() }
         func cardHeight(cardWidth: CGFloat) -> CGFloat { cardChrome + thumbHeight(cardWidth: cardWidth) }
@@ -73,18 +78,13 @@ final class OverlayPanel: NSPanel {
     /// The pointer moved onto card `index`.
     var onHover: ((Int) -> Void)?
 
-    private let shadow = ShadowView()
-    private let content = FlippedView()
-    private let background = NSGlassEffectView()
-    private let host = CardHost()
-    private let highlight = NSView()
-    private var cards: [TabCardView] = []
+    private let model = SwitcherModel()
+    private let host: NSHostingView<SwitcherView>
+    private let pointer = PointerView()
     private(set) var isShown = false
-    private var count = 0
-    private var selected = 0
-    private var metrics = Metrics.current
 
     init() {
+        host = NSHostingView(rootView: SwitcherView(model: model))
         super.init(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isFloatingPanel = true
@@ -99,37 +99,26 @@ final class OverlayPanel: NSPanel {
         becomesKeyOnlyIfNeeded = true
         acceptsMouseMovedEvents = true
 
-        // The drop shadow sits behind everything; inside `content`, the background glass, the
-        // highlight and the cards are siblings, back to front.
-        let root = FlippedView()
+        // The panel sizes the view, not the other way round.
+        host.sizingOptions = []
+        let root = NSView()
         contentView = root
-        root.addSubview(shadow)
-        root.addSubview(content)
+        host.frame = root.bounds
+        pointer.frame = root.bounds
+        host.autoresizingMask = [.width, .height]
+        pointer.autoresizingMask = [.width, .height]
+        root.addSubview(host)
+        root.addSubview(pointer)
 
-        // The panel is the macOS app switcher's frosted glass; its tint adapts to the page behind
-        // (see `adaptGlass`).
-        Glass.useSwitcherMaterial(background, subdued: true)
-        content.addSubview(background)
-
-        // The highlight is just a white tint over the panel's frosted glass: no rim, no
-        // refraction. It wraps the thumbnail only.
-        highlight.wantsLayer = true
-        highlight.layer?.cornerCurve = .continuous
-        content.addSubview(highlight)
-        content.addSubview(host)
-
-        for i in 0..<Metrics.maxCards {
-            let card = TabCardView()
-            card.onClick = { [weak self] in self?.onClick?(i) }
-            cards.append(card)
-            host.addSubview(card)
-        }
         // Only real pointer movement selects, so a cursor resting where the overlay appears
         // doesn't override the keyboard selection.
-        host.onMove = { [weak self] point in
-            guard let self, let i = self.cards.prefix(self.count).firstIndex(where: { $0.frame.contains(point) }),
-                  i != self.selected else { return }
+        pointer.onMove = { [weak self] point in
+            guard let self, let i = self.card(at: point), i != self.model.selected else { return }
             self.onHover?(i)
+        }
+        pointer.onClick = { [weak self] point in
+            guard let self, let i = self.card(at: point) else { return }
+            self.onClick?(i)
         }
     }
 
@@ -141,13 +130,18 @@ final class OverlayPanel: NSPanel {
     /// but it should render like the always-active system switcher. Private AppKit hook.
     @objc(_hasActiveAppearance) func glassHasActiveAppearance() -> Bool { !Glass.simulateFallback }
 
+    /// The card under `point` (in the pointer view, which is flipped and covers the window).
+    private func card(at point: NSPoint) -> Int? {
+        let m = Metrics.shadowMargin
+        return model.layout.cardFrames.firstIndex { $0.offsetBy(dx: m, dy: m).contains(point) }
+    }
+
     // MARK: Presenting
 
     func show(tabs: [TabInfo], profile: String, selected: Int, over windowFrame: NSRect, store: TabStore?) {
-        count = min(tabs.count, Metrics.maxCards)
+        let count = min(tabs.count, Metrics.maxCards)
         guard count > 0 else { return }
         let m = Metrics.current
-        metrics = m
 
         let screen = NSScreen.screens.first { $0.frame.intersects(windowFrame) && $0.frame.contains(NSPoint(x: windowFrame.midX, y: windowFrame.midY)) }
             ?? NSScreen.main
@@ -155,43 +149,27 @@ final class OverlayPanel: NSPanel {
         // Fit inside the Safari window (and its screen), leaving a margin.
         let space = NSSize(width: min(windowFrame.width, bounds.width) - 48,
                            height: min(windowFrame.height, bounds.height) - 48)
-        let grid = m.grid(count: count, in: space)
-        let cardWidth = grid.cardWidth
-        let thumbHeight = m.thumbHeight(cardWidth: cardWidth)
-        let cardHeight = m.cardHeight(cardWidth: cardWidth)
-        let size = NSSize(width: 2 * m.outerPadding + CGFloat(grid.columns) * cardWidth,
-                          height: 2 * m.outerPadding + CGFloat(grid.rows) * cardHeight)
+        let layout = SwitcherLayout(metrics: m, count: count, grid: m.grid(count: count, in: space))
+        let size = layout.size
 
         var origin = NSPoint(x: windowFrame.midX - size.width / 2, y: windowFrame.midY - size.height / 2)
         origin.x = min(max(origin.x, bounds.minX + 8), bounds.maxX - size.width - 8)
         origin.y = min(max(origin.y, bounds.minY + 8), bounds.maxY - size.height - 8)
         let margin = Metrics.shadowMargin
 
-        for (i, card) in cards.enumerated() {
-            guard i < count else { card.isHidden = true; continue }
-            card.isHidden = false
-            let row = i / grid.columns, column = i % grid.columns
-            // A short last row is centred.
-            let inRow = min(grid.columns, count - row * grid.columns)
-            let rowInset = CGFloat(grid.columns - inRow) * cardWidth / 2
-            card.frame = NSRect(x: m.outerPadding + rowInset + CGFloat(column) * cardWidth,
-                                y: m.outerPadding + CGFloat(row) * cardHeight, width: cardWidth, height: cardHeight)
-            card.layout(metrics: m, thumbHeight: thumbHeight)
-            card.configure(tab: tabs[i], thumbnail: store?.thumbnail(profile: profile, tabID: tabs[i].id),
-                           favicon: store?.favicons.image(for: tabs[i]) ?? sampleIcon(at: i, preview: store == nil))
+        model.layout = layout
+        model.cards = (0..<count).map { i in
+            SwitcherCard(tab: tabs[i], thumbnail: store?.thumbnail(profile: profile, tabID: tabs[i].id),
+                         favicon: store?.favicons.image(for: tabs[i]) ?? sampleIcon(at: i, preview: store == nil))
         }
+        model.lightness = lightness(of: store?.thumbnail(profile: profile, tabID: tabs[0].id))
+        model.selected = max(0, min(selected, count - 1))
 
         setFrame(NSRect(x: origin.x - margin, y: origin.y - margin,
                         width: size.width + 2 * margin, height: size.height + 2 * margin), display: false)
-        shadow.radius = m.outerRadius
-        shadow.frame = NSRect(x: 0, y: 0, width: size.width + 2 * margin, height: size.height + 2 * margin)
-        content.frame = NSRect(x: margin, y: margin, width: size.width, height: size.height)
-        background.cornerRadius = m.outerRadius
-        background.frame = NSRect(origin: .zero, size: size)
-        host.frame = NSRect(origin: .zero, size: size)
-        highlight.layer?.cornerRadius = m.highlightRadius
-        adaptGlass(to: store?.thumbnail(profile: profile, tabID: tabs[0].id))
-        select(selected)
+        // Render before the panel appears, so its first frame is already the new switcher.
+        contentView?.layoutSubtreeIfNeeded()
+        host.displayIfNeeded()
         orderFrontRegardless()
         isShown = true
     }
@@ -215,31 +193,23 @@ final class OverlayPanel: NSPanel {
 
     func refresh(tabs: [TabInfo], profile: String, store: TabStore) {
         guard isShown else { return }
-        for i in 0..<min(count, tabs.count) {
-            cards[i].configure(tab: tabs[i], thumbnail: store.thumbnail(profile: profile, tabID: tabs[i].id),
-                               favicon: store.favicons.image(for: tabs[i]))
+        for i in 0..<min(model.cards.count, tabs.count) {
+            let card = SwitcherCard(tab: tabs[i], thumbnail: store.thumbnail(profile: profile, tabID: tabs[i].id),
+                                    favicon: store.favicons.image(for: tabs[i]))
+            if card != model.cards[i] { model.cards[i] = card }
         }
     }
 
-    /// Matches the app switcher, which dims more over dark content and lightens its selection
-    /// more over light content. The current tab's thumbnail is the page behind the overlay.
-    private func adaptGlass(to page: CGImage?) {
-        let t = page.map(Glass.lightness) ?? (effectiveAppearance.isDark ? 0 : 1)
-        background.tintColor = NSColor.black.withAlphaComponent(Glass.mix(0.5, 0.16, t))
-        // Lightens the panel to the switcher's selection brightness (117 dark, 225 light).
-        highlight.layer?.backgroundColor = NSColor.white.withAlphaComponent(Glass.mix(0.28, 0.63, t)).cgColor
+    /// The current tab's thumbnail is the page behind the overlay: 0 dark, 1 light.
+    private func lightness(of page: CGImage?) -> CGFloat {
+        page.map(Glass.lightness) ?? (effectiveAppearance.isDark ? 0 : 1)
     }
 
     /// Moves the highlight to `index` instantly; no slide.
     func select(_ index: Int) {
-        guard count > 0 else { return }
-        selected = max(0, min(index, count - 1))
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let card = cards[selected]
-        highlight.frame = content.convert(card.thumbFrame, from: card)
-            .insetBy(dx: -metrics.highlightInset, dy: -metrics.highlightInset)
-        CATransaction.commit()
+        guard !model.cards.isEmpty else { return }
+        let index = max(0, min(index, model.cards.count - 1))
+        if index != model.selected { model.selected = index }
     }
 
     func hide() {
@@ -247,9 +217,253 @@ final class OverlayPanel: NSPanel {
         isShown = false
         orderOut(nil)
         // Don't keep thumbnails alive after the store has dropped them.
-        cards.forEach { $0.clear() }
+        model.cards = []
     }
 }
+
+// MARK: - Model
+
+/// Where everything goes, worked out once per show from the metrics and the grid.
+struct SwitcherLayout: Equatable {
+    var metrics = OverlayPanel.Metrics.current
+    var rows = 0, columns = 0, count = 0
+    var cardWidth: CGFloat = 0
+
+    init() {}
+
+    init(metrics: OverlayPanel.Metrics, count: Int, grid: (rows: Int, columns: Int, cardWidth: CGFloat)) {
+        self.metrics = metrics
+        self.count = count
+        (rows, columns, cardWidth) = grid
+    }
+
+    var thumbHeight: CGFloat { metrics.thumbHeight(cardWidth: cardWidth) }
+    var cardHeight: CGFloat { metrics.cardHeight(cardWidth: cardWidth) }
+    var size: CGSize {
+        CGSize(width: 2 * metrics.outerPadding + CGFloat(columns) * cardWidth,
+               height: 2 * metrics.outerPadding + CGFloat(rows) * cardHeight)
+    }
+
+    /// The cards' indices, row by row.
+    var rowRanges: [Range<Int>] {
+        guard columns > 0 else { return [] }
+        return stride(from: 0, to: count, by: columns).map { $0..<min($0 + columns, count) }
+    }
+
+    /// Each card's frame in the glass panel (top-left origin). A short last row is centred.
+    var cardFrames: [CGRect] {
+        (0..<count).map { i in
+            let row = i / columns, column = i % columns
+            let inRow = min(columns, count - row * columns)
+            let rowInset = CGFloat(columns - inRow) * cardWidth / 2
+            return CGRect(x: metrics.outerPadding + rowInset + CGFloat(column) * cardWidth,
+                          y: metrics.outerPadding + CGFloat(row) * cardHeight, width: cardWidth, height: cardHeight)
+        }
+    }
+}
+
+struct SwitcherCard: Equatable {
+    var title: String
+    var thumbnail: CGImage?
+    var favicon: NSImage?
+
+    init(tab: TabInfo, thumbnail: CGImage?, favicon: NSImage?) {
+        let label = tab.title.isEmpty ? (URL(string: tab.url)?.host() ?? tab.url) : tab.title
+        title = label.isEmpty || label == "about:blank" ? "New Tab" : label
+        self.thumbnail = thumbnail
+        self.favicon = favicon
+    }
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.title == b.title && a.thumbnail === b.thumbnail && a.favicon === b.favicon
+    }
+}
+
+@Observable final class SwitcherModel {
+    var layout = SwitcherLayout()
+    var cards: [SwitcherCard] = []
+    var selected = 0
+    /// The page behind the switcher: 0 dark, 1 light.
+    var lightness: CGFloat = 0
+}
+
+// MARK: - Views
+
+struct SwitcherView: View {
+    let model: SwitcherModel
+
+    var body: some View {
+        let layout = model.layout
+        let m = layout.metrics
+        let t = model.lightness
+        let shape = RoundedRectangle(cornerRadius: m.outerRadius, style: .continuous)
+        VStack(spacing: 0) {
+            ForEach(layout.rowRanges, id: \.lowerBound) { row in
+                HStack(spacing: 0) {
+                    ForEach(row, id: \.self) { i in
+                        if i < model.cards.count {
+                            CardView(card: model.cards[i], layout: layout, isSelected: i == model.selected,
+                                     highlight: Glass.mix(0.28, 0.63, t))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(m.outerPadding)
+        .frame(width: layout.size.width, height: layout.size.height)
+        .background { SwitcherGlass(radius: m.outerRadius, tint: Glass.mix(0.5, 0.16, t)).clipShape(shape) }
+        .padding(OverlayPanel.Metrics.shadowMargin)
+        .background { SwitcherShadow(radius: m.outerRadius) }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// One tab: page thumbnail on top, favicon and title below.
+struct CardView: View, Equatable {
+    let card: SwitcherCard
+    let layout: SwitcherLayout
+    let isSelected: Bool
+    /// The highlight's white, over the panel's glass.
+    let highlight: CGFloat
+
+    var body: some View {
+        let m = layout.metrics
+        VStack(alignment: .leading, spacing: m.titleGap) {
+            thumbnail
+                .frame(height: layout.thumbHeight)
+                .background {
+                    // The highlight is just a white tint over the panel's frosted glass: no rim,
+                    // no refraction. It wraps the thumbnail only.
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: m.highlightRadius, style: .continuous)
+                            .fill(Color.white.opacity(highlight))
+                            .padding(-m.highlightInset)
+                    }
+                }
+            HStack(spacing: m.iconTitleGap) {
+                icon(card.favicon, symbolStyle: .primary)
+                    .frame(width: m.iconSize, height: m.iconSize)
+                // Regular weight: the AppKit switcher meant to use semibold but only ever applied
+                // it at sizes other than 100%, and regular is the look people know.
+                Text(card.title)
+                    .font(.system(size: m.fontSize))
+                    .foregroundStyle(Color(nsColor: .labelColor))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
+                    .padding(.horizontal, 2)   // as an AppKit label insets its text
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, 2)
+            .frame(height: m.titleHeight)
+        }
+        .padding([.horizontal, .top], m.cardPadding)
+        .padding(.bottom, m.bottomPadding)
+        .frame(width: layout.cardWidth, height: layout.cardHeight)
+    }
+
+    private var thumbnail: some View {
+        let m = layout.metrics
+        let shape = RoundedRectangle(cornerRadius: m.thumbRadius, style: .continuous)
+        return ZStack {
+            if let image = card.thumbnail {
+                Color.clear.overlay {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                }
+            } else {
+                Color(nsColor: .labelColor).opacity(0.08)
+                icon(card.favicon, symbolStyle: .secondary)
+                    .frame(width: m.placeholderSize, height: m.placeholderSize)
+            }
+        }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5) }
+    }
+
+    private static let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: nil) ?? NSImage()
+
+    /// The favicon, or a globe in the secondary label colour. `symbolStyle` colours a favicon
+    /// that is a symbol (the size preview's examples); real favicons keep their colours.
+    @ViewBuilder private func icon(_ favicon: NSImage?, symbolStyle: HierarchicalShapeStyle) -> some View {
+        if let favicon {
+            Image(nsImage: favicon).resizable().aspectRatio(contentMode: .fit)
+                .foregroundStyle(symbolStyle)
+        } else {
+            // As an NSImage, the symbol keeps its padding and draws at the same size as before.
+            Image(nsImage: Self.globe).resizable().aspectRatio(contentMode: .fit)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The panel's glass: the macOS app switcher's material, with a tint that adapts to the page.
+struct SwitcherGlass: NSViewRepresentable {
+    let radius: CGFloat
+    let tint: CGFloat
+
+    func makeNSView(context: Context) -> NSGlassEffectView {
+        let view = NSGlassEffectView()
+        Glass.useSwitcherMaterial(view, subdued: true)
+        return view
+    }
+
+    func updateNSView(_ view: NSGlassEffectView, context: Context) {
+        view.cornerRadius = radius
+        view.tintColor = NSColor.black.withAlphaComponent(tint)
+    }
+}
+
+/// A soft drop shadow around the glass. It's a small stretchable image rendered once per corner
+/// radius: drawing a blurred shadow on every show made the window server allocate fresh surfaces
+/// each time (tens of MB). The interior is transparent, so the glass stays see-through.
+struct SwitcherShadow: View {
+    static let margin: CGFloat = 28
+    let radius: CGFloat
+
+    var body: some View {
+        let inset = Self.margin + radius
+        if let image = Self.image(radius: radius) {
+            Image(nsImage: image)
+                .resizable(capInsets: EdgeInsets(top: inset, leading: inset, bottom: inset, trailing: inset))
+        }
+    }
+
+    private static var cached: (radius: CGFloat, image: NSImage)?
+
+    /// Corners hold the whole blur; the 2pt centre row/column stretches.
+    private static func image(radius: CGFloat) -> NSImage? {
+        if let cached, cached.radius == radius { return cached.image }
+        let inset = margin + radius
+        let side = 2 * inset + 2
+        let scale: CGFloat = 2
+        let px = Int(side * scale)
+        guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        let rect = CGRect(x: margin, y: margin, width: side - 2 * margin, height: side - 2 * margin)
+        let shape = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        let outside = CGMutablePath()
+        outside.addRect(CGRect(x: 0, y: 0, width: side, height: side))
+        outside.addPath(shape)
+        ctx.addPath(outside)
+        ctx.clip(using: .evenOdd)
+        ctx.setShadow(offset: CGSize(width: 0, height: -6), blur: 24,
+                      color: NSColor.black.withAlphaComponent(0.32).cgColor)
+        ctx.addPath(shape)
+        ctx.setFillColor(NSColor.black.cgColor)
+        ctx.fillPath()
+        guard let cg = ctx.makeImage() else { return nil }
+        let image = NSImage(cgImage: cg, size: NSSize(width: side, height: side))
+        cached = (radius, image)
+        return image
+    }
+}
+
+// MARK: - Glass
 
 /// The app switcher's glass. Calibrated against screenshots of the real switcher (macOS 27.3):
 /// over dark content its panel/highlight measure 46/117, over light content 169/225 (sRGB grey).
@@ -312,13 +526,11 @@ extension NSAppearance {
     var isDark: Bool { bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
 }
 
-class FlippedView: NSView {
-    override var isFlipped: Bool { true }
-}
-
-/// Holds the cards and reports pointer movement over them, even though Tabby isn't active.
-final class CardHost: FlippedView {
+/// Reports pointer movement and clicks over the switcher, even though tabby isn't active. It sits
+/// on top of the SwiftUI content and covers the whole panel (top-left origin).
+final class PointerView: NSView {
     var onMove: ((NSPoint) -> Void)?
+    var onClick: ((NSPoint) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -328,155 +540,13 @@ final class CardHost: FlippedView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func mouseMoved(with event: NSEvent) {
-        onMove?(convert(event.locationInWindow, from: nil))
-    }
-}
-
-/// A soft drop shadow around the glass. It's a small stretchable image rendered once: drawing
-/// a blurred shadow on every show made the window server allocate fresh surfaces each time
-/// (tens of MB). The interior is transparent, so the glass stays see-through.
-final class ShadowView: NSView {
-    private static let margin: CGFloat = 28
-
-    /// The glass's corner radius; the shadow image is redrawn only when it changes.
-    var radius: CGFloat = 22 {
-        didSet { if radius != oldValue { needsDisplay = true } }
-    }
-    private var cached: (radius: CGFloat, image: CGImage)?
-
-    /// Corners hold the whole blur; the 2pt centre row/column stretches.
-    private static func image(radius: CGFloat) -> CGImage? {
-        let inset = margin + radius
-        let side = 2 * inset + 2
-        let scale: CGFloat = 2
-        let px = Int(side * scale)
-        guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.scaleBy(x: scale, y: scale)
-        let rect = CGRect(x: margin, y: margin, width: side - 2 * margin, height: side - 2 * margin)
-        let shape = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        let outside = CGMutablePath()
-        outside.addRect(CGRect(x: 0, y: 0, width: side, height: side))
-        outside.addPath(shape)
-        ctx.addPath(outside)
-        ctx.clip(using: .evenOdd)
-        ctx.setShadow(offset: CGSize(width: 0, height: -6), blur: 24,
-                      color: NSColor.black.withAlphaComponent(0.32).cgColor)
-        ctx.addPath(shape)
-        ctx.setFillColor(NSColor.black.cgColor)
-        ctx.fillPath()
-        return ctx.makeImage()
-    }
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        if cached?.radius != radius, let image = Self.image(radius: radius) { cached = (radius, image) }
-        guard let layer, let image = cached?.image else { return }
-        let side = CGFloat(image.width) / 2
-        let inset = Self.margin + radius
-        layer.contents = image
-        layer.contentsScale = 2
-        layer.contentsCenter = CGRect(x: inset / side, y: inset / side,
-                                      width: (side - 2 * inset) / side, height: (side - 2 * inset) / side)
-    }
-
-    static var shadowMargin: CGFloat { margin }
-}
-
-/// One tab: page thumbnail on top, favicon and title below.
-final class TabCardView: NSView {
-    var onClick: (() -> Void)?
-
-    private let thumb = NSView()
-    private let placeholder = NSImageView()
-    private let icon = NSImageView()
-    private let title = NSTextField(labelWithString: "")
-
-    init() {
-        super.init(frame: .zero)
-        thumb.wantsLayer = true
-        thumb.layer?.cornerCurve = .continuous
-        thumb.layer?.masksToBounds = true
-        thumb.layer?.contentsGravity = .resizeAspectFill
-        thumb.layer?.minificationFilter = .trilinear
-        thumb.layer?.borderWidth = 0.5
-        thumb.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
-        addSubview(thumb)
-
-        placeholder.imageScaling = .scaleProportionallyUpOrDown
-        placeholder.contentTintColor = .secondaryLabelColor
-        thumb.addSubview(placeholder)
-
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        addSubview(icon)
-
-        title.textColor = .labelColor
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
-        shadow.shadowBlurRadius = 3
-        shadow.shadowOffset = NSSize(width: 0, height: -0.5)
-        title.shadow = shadow
-        title.lineBreakMode = .byTruncatingTail
-        title.maximumNumberOfLines = 1
-        title.cell?.truncatesLastVisibleLine = true
-        addSubview(title)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
     override var isFlipped: Bool { true }
 
-    var thumbFrame: NSRect { thumb.frame }
+    private func point(_ event: NSEvent) -> NSPoint { convert(event.locationInWindow, from: nil) }
 
-    func layout(metrics m: OverlayPanel.Metrics, thumbHeight: CGFloat) {
-        let padding = m.cardPadding, titleHeight = m.titleHeight
-        if title.font?.pointSize != m.fontSize { title.font = .systemFont(ofSize: m.fontSize, weight: .semibold) }
-        thumb.layer?.cornerRadius = m.thumbRadius
-        let width = bounds.width - 2 * padding
-        thumb.frame = NSRect(x: padding, y: padding, width: width, height: thumbHeight)
-        let p = m.placeholderSize
-        placeholder.frame = NSRect(x: (width - p) / 2, y: (thumbHeight - p) / 2, width: p, height: p)
-        let rowY = padding + thumbHeight + m.titleGap
-        let iconSize = m.iconSize
-        icon.frame = NSRect(x: padding + 2, y: rowY + (titleHeight - iconSize) / 2, width: iconSize, height: iconSize)
-        let titleX = icon.frame.maxX + m.iconTitleGap
-        let titleSize = title.intrinsicContentSize.height
-        title.frame = NSRect(x: titleX, y: rowY + (titleHeight - titleSize) / 2,
-                             width: bounds.width - titleX - padding, height: titleSize)
-    }
-
-    func configure(tab: TabInfo, thumbnail: CGImage?, favicon: NSImage?) {
-        let fallback = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
-        let label = tab.title.isEmpty ? (URL(string: tab.url)?.host() ?? tab.url) : tab.title
-        title.stringValue = label.isEmpty || label == "about:blank" ? "New Tab" : label
-        icon.image = favicon ?? fallback
-        icon.contentTintColor = favicon == nil ? .secondaryLabelColor : nil
-
-        thumb.layer?.contents = thumbnail
-        thumb.layer?.backgroundColor = thumbnail == nil
-            ? NSColor.labelColor.withAlphaComponent(0.08).cgColor : NSColor.clear.cgColor
-        placeholder.isHidden = thumbnail != nil
-        placeholder.image = favicon ?? fallback
-    }
-
-    func clear() {
-        thumb.layer?.contents = nil
-        icon.image = nil
-        placeholder.image = nil
-    }
-
-    override func mouseDown(with event: NSEvent) { onClick?() }
+    override func mouseMoved(with event: NSEvent) { onMove?(point(event)) }
+    override func mouseDown(with event: NSEvent) { onClick?(point(event)) }
     // Control is held while the overlay is up, so a click may arrive as a secondary click.
-    override func rightMouseDown(with event: NSEvent) { onClick?() }
+    override func rightMouseDown(with event: NSEvent) { onClick?(point(event)) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
