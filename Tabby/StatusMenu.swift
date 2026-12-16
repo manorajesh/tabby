@@ -325,6 +325,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             viewItem(history),
             viewItem(size),
             profiles,
+            viewItem(SwitchRow(title: "Copy Link with ⇧⌘C", isOn: Settings.copyLinkShortcut) { on in
+                Settings.copyLinkShortcut = on
+                return on
+            }),
             viewItem(SwitchRow(title: "Launch at Login", isOn: SMAppService.mainApp.status == .enabled,
                                onChange: { [weak self] in self?.setLoginItem($0) ?? false })),
             viewItem(SwitchRow(title: "Check for Updates Daily", isOn: Settings.automaticUpdateChecks) { [weak self] on in

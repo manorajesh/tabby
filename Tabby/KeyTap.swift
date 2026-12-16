@@ -14,6 +14,8 @@ final class KeyTap {
         case cancel
         /// Control-1…9: switch to that Safari profile.
         case profile(Int)
+        /// Shift-Command-C: copy the current page's URL.
+        case copyLink
     }
 
     private let onAction: (Action) -> Void
@@ -21,6 +23,9 @@ final class KeyTap {
     private var tabRefs: [EventHotKeyRef] = []
     private var escapeRef: EventHotKeyRef?
     private var profileRefs: [EventHotKeyRef] = []
+    private var copyLinkRef: EventHotKeyRef?
+    /// Holding Shift-Command-C copies once, until it's released.
+    private var copyLinkDown = false
     private var modifierPoll: DispatchSourceTimer?
     private var repeatTimer: Timer?
 
@@ -30,7 +35,7 @@ final class KeyTap {
 
     private static let signature: OSType = 0x5442_4259 // 'TBBY'
     private enum ID: UInt32 {
-        case tab = 1, shiftTab, escape
+        case tab = 1, shiftTab, escape, copyLink
         case profile1 = 11, profile2, profile3, profile4, profile5, profile6, profile7, profile8, profile9
     }
     private static let digitKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
@@ -105,6 +110,14 @@ final class KeyTap {
             profileRefs.forEach { UnregisterEventHotKey($0) }
             profileRefs = []
         }
+        let wantCopyLink = want && Settings.copyLinkShortcut
+        if wantCopyLink, copyLinkRef == nil {
+            copyLinkRef = register(kVK_ANSI_C, cmdKey | shiftKey, .copyLink)
+        } else if !wantCopyLink, let ref = copyLinkRef {
+            UnregisterEventHotKey(ref)
+            copyLinkRef = nil
+            copyLinkDown = false
+        }
     }
 
     private func hotKey(_ id: ID?, pressed: Bool) {
@@ -128,6 +141,12 @@ final class KeyTap {
             onAction(.cancel)
         case (.escape, false):
             break
+        case (.copyLink, false):
+            copyLinkDown = false
+        case (.copyLink, true):
+            guard !inSession, !copyLinkDown else { return }
+            copyLinkDown = true
+            onAction(.copyLink)
         case (_, true) where id.rawValue >= ID.profile1.rawValue:
             guard !inSession else { return }
             onAction(.profile(Int(id.rawValue - ID.profile1.rawValue) + 1))

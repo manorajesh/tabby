@@ -193,6 +193,15 @@ final class SafariBridge {
             withName: "capture", toExtensionWithIdentifier: Shared.extensionBundleID, userInfo: nil, completionHandler: nil)
     }
 
+    /// The URL of the current tab in Safari's front window, straight from Safari. Nil without
+    /// Safari control, or for a page with no URL (such as the Start Page).
+    func currentURL() -> String? {
+        guard automationAllowed == true,
+              let url = send(Self.get(Self.property("pURL", of: Self.property("cTab", of: Self.frontWindow))))?.stringValue,
+              !url.isEmpty else { return nil }
+        return url
+    }
+
     // MARK: Raw Apple Events
     //
     // Built by hand instead of compiling AppleScript: on macOS 27 every AppleScript compile runs

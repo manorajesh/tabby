@@ -31,6 +31,16 @@ enum Settings {
         }
     }
 
+    /// Shift-Command-C copies the current page's URL, as in Arc. On by default.
+    static var copyLinkShortcut: Bool {
+        get { UserDefaults.standard.object(forKey: "copyLinkShortcut") as? Bool ?? true }
+        set {
+            guard newValue != copyLinkShortcut else { return }
+            UserDefaults.standard.set(newValue, forKey: "copyLinkShortcut")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
     /// Check GitHub for a new release once a day. On by default.
     static var automaticUpdateChecks: Bool {
         get { UserDefaults.standard.object(forKey: "automaticUpdateChecks") as? Bool ?? true }

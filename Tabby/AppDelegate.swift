@@ -16,14 +16,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var controller = SwitchController(store: store, bridge: bridge)
     private lazy var profiles = ProfileSwitcher(store: store, bridge: bridge)
     private lazy var keys = KeyTap { [weak self] action in
-        if case .profile(let number) = action { self?.profiles.switchTo(number: number) }
-        else { self?.controller.handle(action) }
+        switch action {
+        case .profile(let number): self?.profiles.switchTo(number: number)
+        case .copyLink: self?.copyLink()
+        default: self?.controller.handle(action)
+        }
     }
     private var statusItem: NSStatusItem?
     private var isReady = false
     private var onboarding: OnboardingWindow?
     private var statusMenu: StatusMenu?
     private let updater = Updater()
+    private var toast: CopyToast?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Tabby has no windows but must keep listening for Control-Tab.
@@ -94,6 +98,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateStatusIcon()
         }
         controller.storeChanged()
+    }
+
+    // MARK: Copy link
+
+    /// Shift-Command-C: copies the current page's URL and confirms with a toast. Safari's own
+    /// answer is exact; without Safari control, the extension's last report of the window is used.
+    private func copyLink() {
+        let window = bridge.focusedWindow()
+        let context = store.context(windowTitle: window?.title)
+        let tab = context?.tabs.first
+        guard let url = bridge.currentURL() ?? tab?.url, !url.isEmpty,
+              !url.hasPrefix("safari-resource:"), !url.hasPrefix("favorites:") else {
+            NSSound.beep()
+            return
+        }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.string, .URL], owner: nil)
+        pasteboard.setString(url, forType: .string)
+        pasteboard.setString(url, forType: .URL)
+
+        let page = tab.flatMap { tab in context.flatMap { store.thumbnail(profile: $0.profile, tabID: tab.id) } }
+        if toast == nil { toast = CopyToast() }
+        toast?.show(over: window?.frame, pageLightness: page.map(Glass.lightness))
     }
 
     // MARK: Login item
