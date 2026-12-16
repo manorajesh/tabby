@@ -99,8 +99,16 @@ Control shortcuts in System Settings → Keyboard → Keyboard Shortcuts.
 You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```sh
-./scripts/install.sh   # builds Release, installs to /Applications and opens it
+./scripts/install.sh   # builds a dev build, installs to /Applications and opens it
 ```
+
+Builds from `install.sh`, Xcode or CI are dev builds:
+- The menu bar cat has a small dot beside it.
+- The menu shows the branch and commit, with `-dirty` for uncommitted changes.
+- They don't check for updates by themselves.
+
+Only `scripts/package.sh` makes release builds.
+To go back to a published release, run `./scripts/install-release.sh`, or pass a version such as `1.4.2`.
 
 The project is signed with my team ID. To build with your own, replace `48Y89F7LDM` (in `project.yml`,
 `Shared/TabbyShared.swift` and the two `.entitlements` files) with your team ID.

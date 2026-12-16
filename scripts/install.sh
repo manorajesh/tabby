@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Builds tabby (Release), installs it to /Applications and launches it.
+# Builds a dev build of tabby (optimised like a release, labelled dev), installs it to
+# /Applications and launches it. Releases come from scripts/package.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,4 +20,6 @@ LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.
 for built in build/Build/Products/*/[Tt]abby.app(N); do "$LSR" -u "$built" 2>/dev/null || true; done
 "$LSR" -f "$DEST"
 open "$DEST"
-echo "Installed $DEST"
+INFO="$DEST/Contents/Info.plist"
+read_key() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
+echo "Installed $DEST: $(read_key CFBundleShortVersionString) $(read_key TabbyChannel), $(read_key TabbyBranch) @ $(read_key TabbyCommit)"

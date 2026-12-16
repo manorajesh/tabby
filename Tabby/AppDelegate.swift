@@ -166,23 +166,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showsWarning = warning
             button.image = Self.menuBarIcon(warning: warning)
         }
-        button.image?.accessibilityDescription = warning ? "tabby, " + issues.joined(separator: ", ") : "tabby"
+        var description = warning ? "tabby, " + issues.joined(separator: ", ") : "tabby"
+        if AppInfo.isDev { description += ", dev build" }
+        button.image?.accessibilityDescription = description
     }
 
     private var showsWarning = false
 
-    /// The cat, with an exclamation mark beside it when something needs attention.
+    /// The cat, with an exclamation mark beside it when something needs attention, and a small dot
+    /// at its lower right on a dev build.
     private static func menuBarIcon(warning: Bool) -> NSImage? {
         guard let cat = NSImage(named: "MenuBarIcon") else { return nil }
+        let dev = AppInfo.isDev
         let icon: NSImage
-        if warning {
-            icon = NSImage(size: NSSize(width: 26, height: 16), flipped: false) { _ in
+        if warning || dev {
+            let width: CGFloat = 22 + (warning ? 4 : 0) + (dev ? 5.5 : 0)
+            icon = NSImage(size: NSSize(width: width, height: 16), flipped: false) { _ in
                 cat.draw(in: NSRect(x: 0, y: 0, width: 22, height: 16))
                 NSColor.black.setFill()
-                let w: CGFloat = 2.2, x: CGFloat = 23.2
-                NSBezierPath(roundedRect: NSRect(x: x, y: 3 + w + 1.3, width: w, height: 10.5 - w - 1.3),
-                             xRadius: w / 2, yRadius: w / 2).fill()
-                NSBezierPath(ovalIn: NSRect(x: x, y: 3, width: w, height: w)).fill()
+                var x: CGFloat = 23.2
+                if warning {
+                    let w: CGFloat = 2.2
+                    NSBezierPath(roundedRect: NSRect(x: x, y: 3 + w + 1.3, width: w, height: 10.5 - w - 1.3),
+                                 xRadius: w / 2, yRadius: w / 2).fill()
+                    NSBezierPath(ovalIn: NSRect(x: x, y: 3, width: w, height: w)).fill()
+                    x += 4
+                }
+                if dev {
+                    NSBezierPath(ovalIn: NSRect(x: x, y: 1, width: 4, height: 4)).fill()
+                }
                 return true
             }
         } else {

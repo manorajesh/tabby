@@ -30,8 +30,12 @@
 	<string>tabby controls Safari to switch profiles and speed up tab switching.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Mano Rajesh. MIT License.</string>
+	<key>TabbyBranch</key>
+	<string>TABBY_BRANCH</string>
 	<key>TabbyBuildDate</key>
 	<string>TABBY_BUILD_DATE</string>
+	<key>TabbyChannel</key>
+	<string>TABBY_CHANNEL</string>
 	<key>TabbyCommit</key>
 	<string>TABBY_COMMIT</string>
 </dict>

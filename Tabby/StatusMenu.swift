@@ -66,6 +66,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         status.append(NSAttributedString(string: ready ? "ready" : "needs the Safari extension",
                                          attributes: [.font: font, .foregroundColor: ready ? StatusColor.good : StatusColor.bad]))
         header.attributedTitle = status
+        // Which build this is, so a dev build is never mistaken for a release.
+        if AppInfo.isDev { header.subtitle = AppInfo.devLabel }
         menu.addItem(header)
         menu.addItem(.separator())
 

@@ -63,6 +63,14 @@ enum AppInfo {
     static var version: String { info("CFBundleShortVersionString") ?? "?" }
     static var build: String { info("CFBundleVersion") ?? "?" }
     static var commit: String { info("TabbyCommit") ?? "unknown" }
+    static var branch: String { info("TabbyBranch") ?? "unknown" }
+
+    /// Built by scripts/install.sh, Xcode or CI rather than scripts/package.sh. Releases before
+    /// 1.4.3 carry no channel, and count as releases.
+    static var isDev: Bool { info("TabbyChannel") == "dev" }
+
+    /// "dev · main @ 28e6992-dirty", for telling dev builds apart.
+    static var devLabel: String { "dev · \(branch) @ \(commit)" }
 
     static var buildDate: String {
         guard let raw = info("TabbyBuildDate"),
@@ -83,7 +91,7 @@ enum AppInfo {
         }
         // The count stays on one line no wider than the panel's other lines (the panel widens to
         // fit its longest line); too long, and it becomes "1.234 mil" with the exact count on hover.
-        let built = "Built \(buildDate) · commit \(commit)"
+        let built = isDev ? "Built \(buildDate) · \(devLabel)" : "Built \(buildDate) · commit \(commit)"
         let link = "github.com/manorajesh/tabby"
         let width = { (text: String) in NSAttributedString(string: text, attributes: [.font: small]).size().width }
         let limit = max(width(built), width(link))
@@ -105,7 +113,7 @@ enum AppInfo {
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "tabby",
             .applicationIcon: icon,
-            .applicationVersion: version,
+            .applicationVersion: isDev ? "\(version) dev" : version,
             .version: "Build \(build)",
             .credits: credits,
         ])

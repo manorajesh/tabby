@@ -45,6 +45,8 @@ targets:
         NSHumanReadableCopyright: "© 2026 Mano Rajesh. MIT License."
         TabbyCommit: TABBY_COMMIT
         TabbyBuildDate: TABBY_BUILD_DATE
+        TabbyChannel: TABBY_CHANNEL
+        TabbyBranch: TABBY_BRANCH
     entitlements:
       path: Tabby/Tabby.entitlements
       properties:
@@ -71,9 +73,12 @@ targets:
           if [ "$COMMIT" != unknown ] && [ -n "$(git -C "${SRCROOT}" status --porcelain 2>/dev/null)" ]; then
             COMMIT="${COMMIT}-dirty"
           fi
+          # Builds are dev builds unless scripts/package.sh asks for a release (TABBY_CHANNEL=release).
+          CHANNEL=$([ "${TABBY_CHANNEL:-}" = release ] && echo release || echo dev)
+          BRANCH=$(git -C "${SRCROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null | tr -c 'A-Za-z0-9._\n-' '-')
           mkdir -p "${DERIVED_FILE_DIR}"
-          printf '#define TABBY_COMMIT %s\n#define TABBY_BUILD_DATE %s\n' \
-            "$COMMIT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${DERIVED_FILE_DIR}/BuildInfo.h"
+          printf '#define TABBY_COMMIT %s\n#define TABBY_BUILD_DATE %s\n#define TABBY_CHANNEL %s\n#define TABBY_BRANCH %s\n' \
+            "$COMMIT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$CHANNEL" "${BRANCH:-unknown}" > "${DERIVED_FILE_DIR}/BuildInfo.h"
   TabbyExtension:
     type: app-extension
     platform: macOS

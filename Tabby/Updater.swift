@@ -46,7 +46,8 @@ final class Updater {
     func start() {
         timer?.invalidate()
         timer = nil
-        guard Settings.automaticUpdateChecks else { return }
+        // A dev build is never replaced behind your back; Check for Updates still works.
+        guard Settings.automaticUpdateChecks, !AppInfo.isDev else { return }
         let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date ?? .distantPast
         let due = max(10, Self.interval - Date().timeIntervalSince(last))
         timer = Timer.scheduledTimer(withTimeInterval: due, repeats: false) { [weak self] _ in

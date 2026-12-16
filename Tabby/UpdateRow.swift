@@ -168,7 +168,7 @@ enum BugReport {
         1.
 
         ### Details
-        - tabby \(AppInfo.version) (\(AppInfo.commit))
+        - tabby \(AppInfo.version) (\(AppInfo.isDev ? AppInfo.devLabel : AppInfo.commit))
         - macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) on \(model)
         - Safari \(safari)
         - Safari extension: \(extensionOn ? "on" : "off") · Safari control: \(control) · Profile shortcuts: \(shortcuts)
