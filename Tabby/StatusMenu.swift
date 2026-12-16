@@ -12,6 +12,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let moveProfile: (Int, Int) -> Void
     private let showGuide: () -> Void
     private let showAbout: () -> Void
+    private let updater: Updater
+    private var updateRow: UpdateRow?
     private var settingsItems: [NSMenuItem] = []
     private lazy var settingsRow = DisclosureRow(title: "Settings") { [weak self] expanded in
         self?.setSettingsExpanded(expanded)
@@ -27,14 +29,16 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     init(bridge: SafariBridge, isReady: @escaping () -> Bool, profiles: @escaping () -> [String],
          moveProfile: @escaping (Int, Int) -> Void,
-         showGuide: @escaping () -> Void, showAbout: @escaping () -> Void) {
+         showGuide: @escaping () -> Void, showAbout: @escaping () -> Void, updater: Updater) {
         self.bridge = bridge
+        self.updater = updater
         self.isReady = isReady
         self.profileNames = profiles
         self.moveProfile = moveProfile
         self.showGuide = showGuide
         self.showAbout = showAbout
         super.init()
+        updater.onChange = { [weak self] in self?.updateRow?.update() }
         menu.delegate = self
         menu.autoenablesItems = false
         // The menu is already wide enough for the settings section: an open menu doesn't widen
@@ -80,6 +84,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(item("About tabby", #selector(about)))
+        updater.menuWillOpen()
+        let updates = UpdateRow(updater: updater)
+        updateRow = updates
+        menu.addItem(viewItem(updates))
+        menu.addItem(item("Report a Bug…", #selector(reportBug)))
+        menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit tabby", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
@@ -90,7 +100,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if Settings.profileShortcuts, bridge.automationAllowed == false { menu.insertItem(automationItem(), at: note) }
     }
 
-    /// Explains the exclamation mark on the menu bar icon.
     /// Explains the exclamation mark when macOS won't let tabby control Safari.
     private func automationItem() -> NSMenuItem {
         let item = NSMenuItem(title: "Safari control is off", action: #selector(guide), keyEquivalent: "")
@@ -99,6 +108,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         return item
     }
 
+    /// Explains the exclamation mark when the switcher uses its fallback look.
     private func fallbackItem() -> NSMenuItem {
         let item = NSMenuItem(title: "Switcher may look off", action: #selector(openFallbackNote), keyEquivalent: "")
         item.target = self
@@ -317,6 +327,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             profiles,
             viewItem(SwitchRow(title: "Launch at Login", isOn: SMAppService.mainApp.status == .enabled,
                                onChange: { [weak self] in self?.setLoginItem($0) ?? false })),
+            viewItem(SwitchRow(title: "Check for Updates Daily", isOn: Settings.automaticUpdateChecks) { [weak self] on in
+                Settings.automaticUpdateChecks = on
+                self?.updater.start()
+                return on
+            }),
             viewItem(StatusMenuRow(title: enabled ? "Safari Extension" : "Turn On Safari Extension…", isGood: enabled) {
                 [weak self] in
                 self?.menu.cancelTracking()
@@ -369,6 +384,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     @objc private func about() { showAbout() }
     @objc private func guide() { showGuide() }
+    @objc private func reportBug() {
+        NSWorkspace.shared.open(BugReport.url(extensionOn: bridge.extensionEnabled, safariControl: bridge.automationAllowed,
+                                              profileCount: profileNames().count))
+    }
     @objc private func openFallbackNote() { NSWorkspace.shared.open(AppInfo.repoURL.appending(path: "issues")) }
 
     /// Returns whether tabby now opens at login.
@@ -386,7 +405,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 // MARK: - Custom rows
 
 /// Horizontal metrics of standard menu items (measured on macOS 27), so custom rows line up.
-private enum MenuMetrics {
+enum MenuMetrics {
     /// Inset of the selection highlight from the menu's edges.
     static let highlightInset: CGFloat = 5
     /// Where item text starts; a label's frame sits 2pt left of its text. No item uses a

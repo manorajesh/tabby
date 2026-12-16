@@ -1,0 +1,285 @@
+import AppKit
+import Security
+
+/// Checks GitHub for a newer release and installs it in place: downloads the zip, checks that the
+/// new app is signed by the same team as this one, swaps it in and relaunches.
+///
+/// Checks run once a day in the background (a single small request to GitHub's API), unless
+/// Settings → Check for Updates Daily is off, and whenever the menu's Check for Updates is clicked.
+/// Used on the main thread only.
+final class Updater {
+    struct Release: Equatable {
+        let version: String
+        let zip: URL
+        let page: URL
+    }
+
+    enum State: Equatable {
+        case idle
+        case checking
+        case upToDate
+        case available(Release)
+        case downloading(Release, Double)
+        case installing(Release)
+        case failed(String)
+    }
+
+    private(set) var state: State = .idle {
+        didSet { if state != oldValue { onChange?() } }
+    }
+    /// Called on the main thread whenever `state` changes.
+    var onChange: (() -> Void)?
+    /// The app being updated and its version; replaceable for testing.
+    var appURL = Bundle.main.bundleURL
+    var currentVersion = AppInfo.version
+    /// Runs once the new app is in place: by default, quits and reopens it.
+    var relaunch: (URL) -> Void = Updater.relaunchApp
+
+    private static let latestURL = URL(string: "https://api.github.com/repos/manorajesh/tabby/releases/latest")!
+    private static let lastCheckKey = "lastUpdateCheck"
+    private static let interval: TimeInterval = 24 * 60 * 60
+    private var timer: Timer?
+    private var download: URLSessionDownloadTask?
+    private var progress: NSKeyValueObservation?
+
+    /// Starts or stops the daily background check to match the setting. Safe to call again.
+    func start() {
+        timer?.invalidate()
+        timer = nil
+        guard Settings.automaticUpdateChecks else { return }
+        let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date ?? .distantPast
+        let due = max(10, Self.interval - Date().timeIntervalSince(last))
+        timer = Timer.scheduledTimer(withTimeInterval: due, repeats: false) { [weak self] _ in
+            self?.backgroundCheck()
+        }
+        timer?.tolerance = 60
+    }
+
+    private func backgroundCheck() {
+        if case .idle = state { check(quietly: true) } else if case .upToDate = state { check(quietly: true) }
+        timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: false) { [weak self] _ in
+            self?.backgroundCheck()
+        }
+        timer?.tolerance = 60 * 60
+    }
+
+    /// A finished "up to date" or a failure only shows until the menu next opens.
+    func menuWillOpen() {
+        switch state {
+        case .upToDate, .failed: state = .idle
+        default: break
+        }
+    }
+
+    // MARK: Checking
+
+    /// Asks GitHub for the latest release. A quiet check never reports "up to date" or errors.
+    func check(quietly: Bool = false) {
+        switch state {
+        case .checking, .downloading, .installing: return
+        default: break
+        }
+        if !quietly { state = .checking }
+        var request = URLRequest(url: Self.latestURL, timeoutInterval: 15)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("tabby/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
+        let session = URLSession(configuration: .ephemeral)
+        session.dataTask(with: request) { data, response, error in
+            session.finishTasksAndInvalidate()
+            let result = Self.parse(data: data, response: response, error: error)
+            Self.onMain { self.finishCheck(result, quietly: quietly) }
+        }.resume()
+    }
+
+    private static func parse(data: Data?, response: URLResponse?, error: Error?) -> Result<Release, UpdateError> {
+        if let error { return .failure(.network(error.localizedDescription)) }
+        guard let data, (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tag = json["tag_name"] as? String,
+              let page = (json["html_url"] as? String).flatMap(URL.init(string:)),
+              let assets = json["assets"] as? [[String: Any]],
+              let zip = assets.lazy.compactMap({ $0["browser_download_url"] as? String })
+                  .first(where: { $0.hasSuffix(".zip") }).flatMap(URL.init(string:))
+        else { return .failure(.network("GitHub didn't answer as expected.")) }
+        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        return .success(Release(version: version, zip: zip, page: page))
+    }
+
+    private func finishCheck(_ result: Result<Release, UpdateError>, quietly: Bool) {
+        if case .downloading = state { return }
+        if case .installing = state { return }
+        switch result {
+        case .success(let release):
+            UserDefaults.standard.set(Date(), forKey: Self.lastCheckKey)
+            if Self.isNewer(release.version, than: currentVersion) {
+                log.info("update available: \(release.version, privacy: .public)")
+                state = .available(release)
+            } else if !quietly {
+                state = .upToDate
+            } else if case .checking = state {
+                state = .idle
+            }
+        case .failure(let error):
+            log.error("update check: \(error.message, privacy: .public)")
+            if !quietly { state = .failed("Couldn't check for updates") }
+        }
+    }
+
+    static func isNewer(_ candidate: String, than current: String) -> Bool {
+        let a = candidate.split(separator: ".").map { Int($0) ?? 0 }
+        let b = current.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    // MARK: Installing
+
+    /// Downloads and installs `release` over the running app, then relaunches it.
+    func install() {
+        guard case .available(let release) = state else { return }
+        let appURL = self.appURL, currentVersion = self.currentVersion
+        // Without write access (say, an admin installed tabby), the release page does the job.
+        guard FileManager.default.isWritableFile(atPath: appURL.deletingLastPathComponent().path),
+              FileManager.default.isWritableFile(atPath: appURL.path) else {
+            NSWorkspace.shared.open(release.page)
+            return
+        }
+        state = .downloading(release, 0)
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.downloadTask(with: release.zip) { location, response, error in
+            session.finishTasksAndInvalidate()
+            // The file at `location` is removed when this returns: unpack it now.
+            let result: Result<URL, UpdateError>
+            if let error {
+                result = .failure(.network(error.localizedDescription))
+            } else if let location, (response as? HTTPURLResponse)?.statusCode == 200 {
+                do { result = .success(try Self.unpack(location, replacing: appURL, newerThan: currentVersion)) }
+                catch let e as UpdateError { result = .failure(e) }
+                catch { result = .failure(.invalid(error.localizedDescription)) }
+            } else {
+                result = .failure(.network("The download didn't finish."))
+            }
+            Self.onMain { self.finishDownload(result, release: release, appURL: appURL) }
+        }
+        progress = task.progress.observe(\Progress.fractionCompleted) { [weak self] p, _ in
+            let fraction = p.fractionCompleted
+            Self.onMain {
+                guard let self, case .downloading(let r, let old) = self.state, fraction - old >= 0.02 || fraction >= 1 else { return }
+                self.state = .downloading(r, fraction)
+            }
+        }
+        download = task
+        task.resume()
+    }
+
+    /// Unzips the download next to the app (same volume, so the swap is a rename) and checks it.
+    private static func unpack(_ zip: URL, replacing appURL: URL, newerThan currentVersion: String) throws -> URL {
+        let fm = FileManager.default
+        let folder = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: appURL, create: true)
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-x", "-k", zip.path, folder.path]
+        try ditto.run()
+        ditto.waitUntilExit()
+        guard ditto.terminationStatus == 0,
+              let app = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                  .first(where: { $0.pathExtension == "app" })
+        else { throw UpdateError.invalid("The download couldn't be opened.") }
+        try verify(app, against: appURL, newerThan: currentVersion)
+        return app
+    }
+
+    /// The new app must be tabby, newer, and signed by the same team as the installed one.
+    private static func verify(_ app: URL, against current: URL, newerThan currentVersion: String) throws {
+        guard let bundle = Bundle(url: app), bundle.bundleIdentifier == Bundle(url: current)?.bundleIdentifier,
+              let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              isNewer(version, than: currentVersion)
+        else { throw UpdateError.invalid("The download isn't a newer tabby.") }
+        guard let team = teamIdentifier(of: current), let identifier = bundle.bundleIdentifier else {
+            throw UpdateError.invalid("This copy of tabby isn't signed, so updates can't be checked.")
+        }
+        let text = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+        var requirement: SecRequirement?
+        var code: SecStaticCode?
+        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode
+                                                          | kSecCSStrictValidate), requirement) == errSecSuccess
+        else { throw UpdateError.invalid("The download isn't signed by tabby's developer.") }
+    }
+
+    private static func teamIdentifier(of app: URL) -> String? {
+        var code: SecStaticCode?
+        var info: CFDictionary?
+        guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess
+        else { return nil }
+        return (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
+    }
+
+    private func finishDownload(_ result: Result<URL, UpdateError>, release: Release, appURL: URL) {
+        progress = nil
+        download = nil
+        switch result {
+        case .failure(let error):
+            log.error("update: \(error.message, privacy: .public)")
+            state = .failed(error.isNetwork ? "Couldn't download the update" : "Couldn't install the update")
+        case .success(let newApp):
+            state = .installing(release)
+            // Let the menu draw "Installing" before the swap and relaunch.
+            let pause = Timer(timeInterval: 0.4, repeats: false) { _ in self.replace(appURL, with: newApp) }
+            RunLoop.main.add(pause, forMode: .common)
+        }
+    }
+
+    /// Swaps the new app into place, then quits and reopens it once this process has exited.
+    private func replace(_ appURL: URL, with newApp: URL) {
+        do {
+            _ = try FileManager.default.replaceItemAt(appURL, withItemAt: newApp)
+        } catch {
+            log.error("update swap: \(error.localizedDescription, privacy: .public)")
+            state = .failed("Couldn't install the update")
+            return
+        }
+        try? FileManager.default.removeItem(at: newApp.deletingLastPathComponent())
+        relaunch(appURL)
+    }
+
+    private static func relaunchApp(_ appURL: URL) {
+        let relaunch = Process()
+        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        relaunch.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$2\"",
+                              "sh", String(ProcessInfo.processInfo.processIdentifier), appURL.path]
+        do {
+            try relaunch.run()
+        } catch {
+            log.error("relaunch: \(error.localizedDescription, privacy: .public)")
+        }
+        NSApp.terminate(nil)
+    }
+}
+
+extension Updater {
+    /// Runs `block` on the main thread even while a menu is open: menus track in a run loop mode
+    /// that doesn't drain the main dispatch queue.
+    static func onMain(_ block: @escaping () -> Void) {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue, block)
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+}
+
+enum UpdateError: Error {
+    case network(String)
+    case invalid(String)
+
+    var message: String {
+        switch self {
+        case .network(let m), .invalid(let m): m
+        }
+    }
+
+    var isNetwork: Bool { if case .network = self { true } else { false } }
+}

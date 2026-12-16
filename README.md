@@ -57,6 +57,17 @@ The guide is also in the menu bar, under the cat.
 **Don't see tabby in Safari's extension list?** In Safari Settings → Advanced, turn on "Show features
 for web developers", then turn on Developer → "Allow unsigned extensions".
 
+### Updates and bug reports
+
+tabby checks GitHub for a new release once a day. When there is one, the menu shows **Update to
+tabby x.y.z**: click it and tabby downloads the release, checks that it's signed by the same
+developer, replaces itself and reopens. **Check for Updates…** checks right away, and the daily
+check can be turned off in Settings → **Check for Updates Daily**.
+
+**Report a Bug…** opens a new GitHub issue with a short template and the details that help:
+the versions of tabby, macOS and Safari, your Mac model and tabby's settings. It includes nothing
+personal, and you see everything before you submit.
+
 ## Profiles
 
 1. In **Safari → Settings → Profiles**, enable tabby for each profile you want to switch to.

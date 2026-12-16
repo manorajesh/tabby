@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isReady = false
     private var onboarding: OnboardingWindow?
     private var statusMenu: StatusMenu?
+    private let updater = Updater()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Tabby has no windows but must keep listening for Control-Tab.
@@ -47,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stateChanged()
 
         setUpStatusItem()
+        updater.start()
         registerLoginItemOnFirstLaunch()
         showOnboardingOnFirstLaunch()
     }
@@ -114,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   self?.profiles.profiles.map { $0.name ?? "unnamed" } ?? [] },
                               moveProfile: { [weak self] in self?.profiles.moveProfile(from: $0, to: $1) },
                               showGuide: { [weak self] in self?.showOnboarding() },
-                              showAbout: { AppInfo.showAboutPanel() })
+                              showAbout: { AppInfo.showAboutPanel() }, updater: updater)
         item.menu = menu.menu
         statusMenu = menu
     }

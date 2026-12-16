@@ -31,6 +31,16 @@ enum Settings {
         }
     }
 
+    /// Check GitHub for a new release once a day. On by default.
+    static var automaticUpdateChecks: Bool {
+        get { UserDefaults.standard.object(forKey: "automaticUpdateChecks") as? Bool ?? true }
+        set {
+            guard newValue != automaticUpdateChecks else { return }
+            UserDefaults.standard.set(newValue, forKey: "automaticUpdateChecks")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
     /// The switcher's size relative to the default (1 = 100%).
     static let overlayScaleRange: ClosedRange<Double> = 0.6...1.6
 

@@ -3,12 +3,20 @@ name: Build
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', '.github/ISSUE_TEMPLATE/**']
   pull_request:
+    paths-ignore: ['**.md', '.github/ISSUE_TEMPLATE/**']
   workflow_dispatch:
+
+# macOS 26 runners are scarce: a newer push replaces a build still waiting for one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: macos-26
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
