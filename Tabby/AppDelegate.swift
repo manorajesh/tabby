@@ -119,9 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pasteboard.setString(url, forType: .string)
         pasteboard.setString(url, forType: .URL)
 
-        let page = tab.flatMap { tab in context.flatMap { store.thumbnail(profile: $0.profile, tabID: tab.id) } }
         if toast == nil { toast = CopyToast() }
-        toast?.show(over: window?.frame, pageLightness: page.map(Glass.lightness))
+        toast?.show(over: window?.frame)
     }
 
     // MARK: Login item

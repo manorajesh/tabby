@@ -12,11 +12,13 @@ final class CopyToast: NSPanel {
     private enum Phase { case hidden, shown, leaving }
     private var phase = Phase.hidden
 
-    private static let size = NSSize(width: 204, height: 40)
+    /// As tall as Safari's toolbar buttons (a 36pt capsule).
+    private static let size = NSSize(width: 200, height: 36)
     /// Room around the pill for the glass's edge and the bump.
     private static let margin: CGFloat = 14
-    /// Below Safari's toolbar, inset from the window's right edge.
-    private static let inset = NSSize(width: 14, height: 62)
+    /// Lined up with Safari's toolbar buttons: the same 8pt from the window's right edge, and 8pt
+    /// below the 53pt toolbar, as the buttons sit 8pt below the window's top.
+    private static let inset = NSSize(width: 8, height: 53 + 8)
     private static let holdTime: TimeInterval = 1.1
     static let text = "Copied current URL"
 
@@ -50,10 +52,9 @@ final class CopyToast: NSPanel {
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// Shows the toast over `window` (Safari's front window frame), or the top-right of the screen.
-    /// `pageLightness` (0 dark … 1 light) picks the tint and text colour, as the switcher does.
     /// Pressing again while it's up gives the pill a small bump and keeps it up a little longer;
     /// pressing while it leaves brings it back.
-    func show(over window: NSRect?, pageLightness: CGFloat?) {
+    func show(over window: NSRect?) {
         generation += 1
         hideTimer?.invalidate()
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
@@ -68,9 +69,6 @@ final class CopyToast: NSPanel {
             let area = window ?? NSScreen.main?.visibleFrame ?? .zero
             setFrameOrigin(NSPoint(x: area.maxX - Self.inset.width - Self.size.width - Self.margin,
                                    y: area.maxY - Self.inset.height - Self.size.height - Self.margin))
-            let t = pageLightness ?? (NSApp.effectiveAppearance.isDark ? 0 : 1)
-            model.isLight = t > 0.55
-            model.tint = Glass.mix(0.32, 0.04, t)
             orderFrontRegardless()
             withAnimation(appear) { model.shown = true }
         }
@@ -109,8 +107,6 @@ final class CopyToast: NSPanel {
 private final class ToastModel {
     var shown = false
     var bumped = false
-    var isLight = false
-    var tint: CGFloat = 0.3
 }
 
 private struct ToastView: View {
@@ -126,14 +122,16 @@ private struct ToastView: View {
                         Text(CopyToast.text).font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(.primary)
-                    .frame(width: size.width, height: size.height)
-                    .glassEffect(.regular.tint(.black.opacity(model.tint)), in: .capsule)
+                    // A bump grows only the glass, evenly on every side; the text stays centred
+                    // and still.
+                    .frame(width: size.width + (model.bumped ? 10 : 0), height: size.height + (model.bumped ? 4 : 0))
+                    .glassEffect(.regular.tint(.black.opacity(0.32)), in: .capsule)
                     .glassEffectTransition(.materialize)
-                    .scaleEffect(model.bumped ? 1.045 : 1)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .environment(\.colorScheme, model.isLight ? .light : .dark)
+        // Always dark glass with white text, whatever the page.
+        .environment(\.colorScheme, .dark)
     }
 }

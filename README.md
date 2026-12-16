@@ -32,7 +32,7 @@
 - **Control-1 through Control-9** switches Safari profiles in place, like Arc spaces.
   [Set up your profiles](#profiles) and choose their order.
 - **Shift-Command-C** copies the current page's URL, like Arc, and a small glass "Copied current URL"
-  appears in the top-right corner of the window. Turn it off in Settings → **Copy Link with ⇧⌘C**.
+  appears at the top right, lined up under Safari's toolbar buttons. Turn it off in Settings → **Copy Link with ⇧⌘C**.
 - Each window starts with its active tab. New foreground tabs go first. Background tabs go just
   behind the current tab, newest first. Older tabs already open at startup join when selected.
   The shortcuts apply only while Safari is in front.
