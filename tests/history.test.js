@@ -182,3 +182,11 @@ test("picture in picture follows the playing tab, like Arc", async () => {
     await settle(); await settle();
     assert.deepEqual(scripts, ["enter 1", "leave 1"]);
 });
+
+test("closing a window drops its tabs' thumbnails in one message", async () => {
+    const { create, events, sent, timeouts } = await setup();
+    create(tab(3)); create(tab(4));
+    for (const id of [1, 2, 3, 4]) events["tabs.onRemoved"](id, { windowId: 1, isWindowClosing: true });
+    for (const t of timeouts.splice(0)) t.fn();
+    assert.deepEqual(sent.filter(m => m.type === "drop").map(m => Array.from(m.tabIds)), [[1, 2, 3, 4]]);
+});

@@ -43,14 +43,24 @@ final class ProfileSwitcher {
     /// saw them, which stays put as names are learned. (Safari's own order isn't readable without
     /// Full Disk Access.)
     var profiles: [Profile] {
-        var order = UserDefaults.standard.stringArray(forKey: "profileOrder") ?? []
-        let new = store.profiles.keys.filter { !order.contains($0) }.sorted { a, b in a == "default" || (b != "default" && a < b) }
-        if !new.isEmpty {
-            order = new.contains("default") ? ["default"] + order + new.filter { $0 != "default" } : order + new
-            UserDefaults.standard.set(order, forKey: "profileOrder")
-        }
         let known = names
         return order.filter { store.profiles[$0] != nil }.map { Profile(id: $0, name: known[$0]) }
+    }
+
+    private var savedOrder: [String] { UserDefaults.standard.stringArray(forKey: "profileOrder") ?? [] }
+
+    /// The saved order, with profiles seen for the first time added.
+    private var order: [String] {
+        let saved = savedOrder
+        let new = store.profiles.keys.filter { !saved.contains($0) }.sorted { a, b in a == "default" || (b != "default" && a < b) }
+        guard !new.isEmpty else { return saved }
+        return new.contains("default") ? ["default"] + saved + new.filter { $0 != "default" } : saved + new
+    }
+
+    /// Saves the place of any profile the extension reports for the first time.
+    func storeChanged() {
+        let order = order
+        if order != savedOrder { UserDefaults.standard.set(order, forKey: "profileOrder") }
     }
 
     /// Moves a profile to another shortcut number (0-based positions), shifting the ones between.
@@ -58,7 +68,7 @@ final class ProfileSwitcher {
         var ids = profiles.map(\.id)
         guard ids.indices.contains(from), ids.indices.contains(to), from != to else { return }
         ids.insert(ids.remove(at: from), at: to)
-        let all = UserDefaults.standard.stringArray(forKey: "profileOrder") ?? []
+        let all = order
         UserDefaults.standard.set(ids + all.filter { !ids.contains($0) }, forKey: "profileOrder")
     }
 

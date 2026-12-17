@@ -112,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateStatusIcon()
         }
         controller.storeChanged()
+        profiles.storeChanged()
     }
 
     // MARK: Copy link
