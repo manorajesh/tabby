@@ -136,7 +136,9 @@ with Apple Events (falling back to the extension).
 
 The switcher's glass matches the macOS app switcher by using two private AppKit details: a glass
 variant and an always-active window appearance. If a future macOS removes them, tabby falls back to
-standard clear glass, and puts an exclamation mark next to the cat in the menu bar.
+standard clear glass, and puts an exclamation mark next to the cat in the menu bar. The switcher's
+animation also builds up the glass's refraction through its private filter values; without them it
+simply scales and fades.
 
 To tune the timing, in milliseconds:
 
