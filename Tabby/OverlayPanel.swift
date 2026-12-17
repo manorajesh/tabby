@@ -703,7 +703,7 @@ enum Glass {
 }
 
 extension NSAppearance {
-    var isDark: Bool { bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+    nonisolated var isDark: Bool { bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
 }
 
 /// Reports pointer movement and clicks over the switcher, even though tabby isn't active. It sits

@@ -30,7 +30,7 @@ final class CopyToast: NSPanel {
         let w = { (s: String) in NSAttributedString(string: s, attributes: [.font: font]).size().width }
         return max(size.width, (size.width + w(text) - w(Self.text)).rounded(.up))
     }
-    private static let widest = [text, markdownText].map(width(for:)).max() ?? size.width
+    private static let widest = [text, markdownText].map { width(for: $0) }.max() ?? size.width
 
     init() {
         let size = Self.size, m = Self.margin
@@ -94,7 +94,9 @@ final class CopyToast: NSPanel {
             withAnimation(appear) { model.shown = true }
         }
         phase = .shown
-        let hide = Timer(timeInterval: Self.holdTime, repeats: false) { [weak self] _ in self?.dismiss() }
+        let hide = Timer(timeInterval: Self.holdTime, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss() }
+        }
         RunLoop.main.add(hide, forMode: .common)
         hideTimer = hide
     }

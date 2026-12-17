@@ -59,7 +59,7 @@ final class KeyTap {
         self.onAction = onAction
         installHandler()
         NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
-            self?.updateRegistration()
+            MainActor.assumeIsolated { self?.updateRegistration() }
         }
     }
 
@@ -224,16 +224,20 @@ final class KeyTap {
 
     /// Hot keys don't auto-repeat, so holding Tab or an arrow is emulated at the user's key repeat
     /// rate. The last key pressed is the one that repeats.
-    private func startRepeat(_ key: ID, action: @escaping () -> Action) {
+    private func startRepeat(_ key: ID, action: @escaping @Sendable () -> Action) {
         stopRepeat()
         repeatingKey = key
         let interval = max(NSEvent.keyRepeatInterval, 0.03)
         repeatTimer = Timer.scheduledTimer(withTimeInterval: NSEvent.keyRepeatDelay, repeats: false) { [weak self] _ in
-            guard let self, self.inSession else { return }
-            self.onAction(action())
-            self.repeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 guard let self, self.inSession else { return }
                 self.onAction(action())
+                self.repeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, self.inSession else { return }
+                        self.onAction(action())
+                    }
+                }
             }
         }
     }

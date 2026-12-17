@@ -3,7 +3,7 @@ import XCTest
 @testable import tabby
 
 /// The updater compares dotted versions; a wrong answer means offering a downgrade, or never updating.
-final class VersionTests: XCTestCase {
+@MainActor final class VersionTests: XCTestCase {
     func testNewerVersions() {
         XCTAssertTrue(Updater.isNewer("1.5.1", than: "1.5.0"))
         XCTAssertTrue(Updater.isNewer("1.10.0", than: "1.9.9"))
@@ -20,7 +20,7 @@ final class VersionTests: XCTestCase {
 }
 
 /// The switcher's grid: one row while cards stay big, a centred short last row otherwise.
-final class SwitcherLayoutTests: XCTestCase {
+@MainActor final class SwitcherLayoutTests: XCTestCase {
     private let metrics = OverlayPanel.Metrics(user: 1)
 
     func testOneRowWhenThereIsRoom() {
@@ -58,7 +58,7 @@ final class SwitcherLayoutTests: XCTestCase {
 }
 
 /// Profile names come from Safari's window titles, "name — page".
-final class ProfileTitleTests: XCTestCase {
+@MainActor final class ProfileTitleTests: XCTestCase {
     private func window(title: String, tab: String) -> ProfileSwitcher.SafariWindow {
         ProfileSwitcher.SafariWindow(id: 1, title: title, bounds: .zero, visible: true, url: "", tabTitle: tab)
     }
@@ -88,7 +88,7 @@ final class ProfileTitleTests: XCTestCase {
 }
 
 /// "Switched tabs N times" never overstates when it abbreviates.
-final class SwitchCounterTests: XCTestCase {
+@MainActor final class SwitchCounterTests: XCTestCase {
     func testAbbreviationRoundsDown() throws {
         try XCTSkipUnless(Locale.current.decimalSeparator == ".", "formats depend on the locale")
         XCTAssertEqual(SwitchCounter.abbreviated(1_234_999, decimals: 3), "1.234 mil")
@@ -99,7 +99,7 @@ final class SwitchCounterTests: XCTestCase {
 }
 
 /// The glass tint follows the page behind the switcher.
-final class GlassTests: XCTestCase {
+@MainActor final class GlassTests: XCTestCase {
     private func image(gray: CGFloat) -> CGImage {
         let ctx = CGContext(data: nil, width: 32, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
@@ -123,7 +123,7 @@ final class GlassTests: XCTestCase {
 }
 
 /// Raw Apple Events are built by hand; the four-character codes must come out right.
-final class AppleEventTests: XCTestCase {
+@MainActor final class AppleEventTests: XCTestCase {
     func testFourCharCodes() {
         XCTAssertEqual(SafariBridge.code("core"), 0x636F_7265)
         XCTAssertEqual(SafariBridge.code("ID  "), 0x4944_2020)
@@ -139,6 +139,7 @@ final class AppleEventTests: XCTestCase {
     }
 }
 
+@MainActor
 final class TabStoreTests: XCTestCase {
     private func tab(_ id: Int, _ title: String, index: Int) -> TabInfo {
         TabInfo(id: id, title: title, url: "https://example.com/\(id)", index: index)
@@ -204,6 +205,7 @@ final class TabStoreTests: XCTestCase {
     }
 }
 
+@MainActor
 final class SwitcherCardTests: XCTestCase {
     func testWhatVoiceOverReads() {
         var tab = TabInfo(id: 1, title: "Radio", url: "https://example.com", index: 0)
@@ -217,6 +219,7 @@ final class SwitcherCardTests: XCTestCase {
     }
 }
 
+@MainActor
 final class MarkdownLinkTests: XCTestCase {
     func testPlainLink() {
         XCTAssertEqual(MarkdownLink.make(title: "Example", url: "https://example.com/a"), "[Example](https://example.com/a)")

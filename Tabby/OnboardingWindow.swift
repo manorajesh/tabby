@@ -223,11 +223,15 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
     private func startRefreshing() {
         refreshTimer?.invalidate()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.bridge.refreshExtensionState()
-            self?.bridge.automationState(ask: false) { state in
-                self?.automation = state
-                self?.refresh()
-            }
+            MainActor.assumeIsolated { self?.refreshFromTimer() }
+        }
+    }
+
+    private func refreshFromTimer() {
+        bridge.refreshExtensionState()
+        bridge.automationState(ask: false) { [weak self] state in
+            self?.automation = state
+            self?.refresh()
         }
     }
 
