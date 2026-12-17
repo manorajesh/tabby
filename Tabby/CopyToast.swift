@@ -70,19 +70,20 @@ final class CopyToast: NSPanel {
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                              userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
 
-        let changed = text != model.text
-        if phase == .hidden || !changed {
-            model.text = text
-            model.width = Self.width(for: text)
-        } else {
-            withAnimation(.snappy(duration: 0.2)) {
+        // Switching between the URL and Markdown messages while the pill is up is a repeat like
+        // any other: the pill bumps, and the new message takes over at the top of the bump.
+        let change = { [model] in
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
                 model.text = text
                 model.width = Self.width(for: text)
             }
         }
+        if phase != .shown { change() }
         switch phase {
         case .shown:
-            bump()
+            bump(then: change)
         case .leaving:
             withAnimation(appear) { model.shown = true }
         case .hidden:
@@ -100,10 +101,11 @@ final class CopyToast: NSPanel {
 
     private var appear: Animation { reduceMotion ? .easeOut(duration: 0.15) : .bouncy(duration: 0.3, extraBounce: 0.05) }
 
-    private func bump() {
-        guard !reduceMotion else { return }
+    private func bump(then change: (() -> Void)? = nil) {
+        guard !reduceMotion else { change?(); return }
         let current = generation
         withAnimation(.snappy(duration: 0.08)) { model.bumped = true } completion: { [weak self] in
+            change?()
             guard let self, self.generation == current else { return }
             withAnimation(.bouncy(duration: 0.25, extraBounce: 0.2)) { self.model.bumped = false }
         }
