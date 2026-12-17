@@ -31,6 +31,9 @@ targets:
     dependencies:
       - target: TabbyExtension
         embed: true
+    scheme:
+      testTargets:
+        - TabbyTests
     info:
       path: Tabby/Info.plist
       properties:
@@ -110,3 +113,16 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mano.tabby.extension
         PRODUCT_NAME: tabby extension
+  TabbyTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: TabbyTests
+    dependencies:
+      - target: Tabby
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mano.tabby.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/tabby.app/Contents/MacOS/tabby
+        BUNDLE_LOADER: $(TEST_HOST)

@@ -111,3 +111,13 @@ test("late active flag and a newer activation during a pending query", async () 
     await settle();
     assert.deepEqual(ids(), [1, 3, 4]);
 });
+
+test("the app's activate command switches by tab id, and ignores tabs it doesn't know", async () => {
+    const { ids, events, updates } = await setup();
+    events["tabs.onUpdated"](2, { title: "Second" }, tab(2));
+    await events["port.onMessage"]({ name: "activate", userInfo: { tabId: 2 } });
+    assert.deepEqual(updates, [2]);
+    assert.deepEqual(ids(), [2, 1]);
+    await events["port.onMessage"]({ name: "activate", userInfo: { tabId: 99 } });
+    assert.deepEqual(updates, [2]);
+});

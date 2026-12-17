@@ -231,7 +231,7 @@ final class ProfileSwitcher {
 
     /// Safari reports bounds as a rectangle descriptor (top, left, bottom, right), or as a list
     /// {left, top, right, bottom} when coerced.
-    private static func rect(_ d: NSAppleEventDescriptor) -> CGRect {
+    static func rect(_ d: NSAppleEventDescriptor) -> CGRect {
         func fromEdges(top: Int, left: Int, bottom: Int, right: Int) -> CGRect {
             CGRect(x: left, y: top, width: right - left, height: bottom - top)
         }
