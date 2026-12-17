@@ -23,6 +23,7 @@ async function setup() {
     tabs.update = async id => updates.push(id);
     const runtime = {
         connectNative: () => api("port"),
+        onMessage: { addListener(fn) { events["runtime.onMessage"] = fn; } },
         async sendNativeMessage(_, message) { sent.push(message); if (message.type === "state") state = message; },
     };
     const ctx = vm.createContext({ browser: { tabs, windows, runtime }, setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
@@ -150,37 +151,102 @@ test("reconnecting to tabby backs off while it isn't running", async () => {
     assert.deepEqual(delays, [2000, 4000, 8000, 16000, 32000, 60000, 60000]);
 });
 
-test("picture in picture follows the playing tab, like Arc", async () => {
-    const { tabs, activate, events } = await setup();
-    const scripts = [];
-    let playing = new Set([1]);
-    tabs.get = async id => ({ id, audible: playing.has(id) });
-    tabs.executeScript = async (id, { code }) => {
-        const kind = code.includes('"picture-in-picture")') && code.includes("best") ? "enter" : "leave";
-        scripts.push(`${kind} ${id}`);
-        return [kind === "enter"];
-    };
-    activate(2);                           // leave the playing tab 1
-    await settle(); await settle();
-    assert.deepEqual(scripts, ["enter 1"]);
-    activate(3);                           // between other tabs: nothing
-    await settle(); await settle();
-    assert.deepEqual(scripts, ["enter 1"]);
-    activate(1);                           // back: the video returns to the page
-    await settle(); await settle();
-    assert.deepEqual(scripts, ["enter 1", "leave 1"]);
-
-    playing = new Set();                   // a silent tab is left alone
-    activate(2);
-    await settle(); await settle();
-    assert.deepEqual(scripts, ["enter 1", "leave 1"]);
-
-    playing = new Set([2]);                // turned off from tabby's settings
+test("the background answers pip.js with the setting and the tab's mute state", async () => {
+    const { events, tabs } = await setup();
+    const told = [];
+    tabs.sendMessage = async (id, message) => told.push([id, message.type]);
+    const ask = tab => events["runtime.onMessage"]({ type: "pip" }, { tab });
+    assert.equal((await ask({ id: 1, mutedInfo: { muted: false } })).pip, true);
+    assert.equal((await ask({ id: 1, mutedInfo: { muted: true } })).pip, false);
+    assert.equal(events["runtime.onMessage"]({ type: "other" }, {}), undefined);
+    tabs.query = async () => [tab(1, true), tab(2)];
     events["port.onMessage"]({ name: "settings", userInfo: { autoPiP: false } });
-    await settle();
-    activate(1);
     await settle(); await settle();
-    assert.deepEqual(scripts, ["enter 1", "leave 1"]);
+    assert.equal((await ask({ id: 1, mutedInfo: { muted: false } })).pip, false);
+    assert.deepEqual(told.map(t => t[0]), [1, 2]);   // open pages hear the setting changed
+});
+
+// pip.js in a fake page: one video, visibility flipped by hand.
+function page({ allow = true } = {}) {
+    const listeners = {}, timers = [], asked = [];
+    const on = (target) => (type, fn) => { listeners[target + type] = fn; };
+    class HTMLVideoElement {}
+    const video = Object.assign(new HTMLVideoElement(), {
+        paused: false, ended: false, muted: false, volume: 1, readyState: 4, clientWidth: 640, clientHeight: 360,
+        isConnected: true, webkitPresentationMode: "inline", webkitSupportsPresentationMode: () => true,
+        webkitSetPresentationMode(mode) { this.webkitPresentationMode = mode; } });
+    const document = { hidden: false, visibilityState: "visible", pictureInPictureElement: null,
+                       querySelectorAll: () => [video], addEventListener: on("document.") };
+    const browser = { runtime: { sendMessage: async () => { asked.push(1); return { pip: allow }; },
+                                 onMessage: { addListener: fn => { listeners["runtime.message"] = fn; } } } };
+    vm.runInContext(pipSource, vm.createContext({ document, browser, HTMLVideoElement, addEventListener: on("window."),
+                                                  setTimeout: fn => timers.push(fn) }));
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    return {
+        video, asked,
+        async play() { listeners["document.playing"]({ target: video }); await settle(); },
+        async show(visible) {
+            document.hidden = !visible;
+            document.visibilityState = visible ? "visible" : "hidden";
+            listeners["document.visibilitychange"]();
+            for (const fn of timers.splice(0)) fn();
+            await settle();
+        },
+        async changed() { listeners["runtime.message"]({ type: "pip-changed" }); await settle(); },
+        pagehide: () => listeners["window.pagehide"](),
+    };
+}
+const pipSource = require("node:fs").readFileSync(__dirname + "/../TabbyExtension/Resources/pip.js", "utf8");
+
+test("pip.js: a playing video follows the user out of the tab and back, without waiting on a message", async () => {
+    const p = page();
+    await p.play();
+    assert.equal(p.asked.length, 1);
+    await p.show(false);
+    assert.equal(p.video.webkitPresentationMode, "picture-in-picture");
+    assert.equal(p.asked.length, 1);
+    await p.show(true);
+    assert.equal(p.video.webkitPresentationMode, "inline");
+});
+
+test("pip.js: muted, paused, closing or turned off: the video stays put", async () => {
+    for (const setup of [v => { v.muted = true; }, v => { v.paused = true; }]) {
+        const p = page();
+        setup(p.video);
+        await p.play();
+        await p.show(false);
+        assert.equal(p.video.webkitPresentationMode, "inline");
+    }
+    const closing = page();
+    await closing.play();
+    closing.pagehide();
+    await closing.show(false);
+    assert.equal(closing.video.webkitPresentationMode, "inline");
+    const off = page({ allow: false });
+    await off.play();
+    await off.show(false);
+    assert.equal(off.video.webkitPresentationMode, "inline");
+});
+
+test("pip.js: muted autoplay asks nothing; a change from tabby asks again", async () => {
+    const p = page();
+    p.video.muted = true;
+    await p.play();
+    assert.equal(p.asked.length, 0);
+    p.video.muted = false;
+    await p.changed();
+    assert.equal(p.asked.length, 1);
+    await p.show(false);
+    assert.equal(p.video.webkitPresentationMode, "picture-in-picture");
+});
+
+test("pip.js: a Picture in Picture the user started is left alone on return", async () => {
+    const p = page();
+    await p.play();
+    p.video.webkitPresentationMode = "picture-in-picture";   // the user's own
+    await p.show(false);
+    await p.show(true);
+    assert.equal(p.video.webkitPresentationMode, "picture-in-picture");
 });
 
 test("closing a window drops its tabs' thumbnails in one message", async () => {

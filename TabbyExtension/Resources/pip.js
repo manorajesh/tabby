@@ -1,0 +1,60 @@
+// tabby: Picture in Picture on tab switch, from inside the page. The moment Safari hides a page
+// (another tab, a new tab, a click in the tab bar), a video playing there with sound goes into
+// Picture in Picture; when the page shows again, the video tabby moved comes back. Nothing runs
+// until a video plays with sound or the page is hidden.
+"use strict";
+(() => {
+    let moved = null;      // the video tabby put into Picture in Picture
+    let leaving = false;   // the page is being closed or navigated away from
+
+    addEventListener("pagehide", () => { leaving = true; }, true);
+    addEventListener("pageshow", () => { leaving = false; }, true);
+
+    // The largest unmuted video playing in this frame.
+    function playing() {
+        if (document.pictureInPictureElement || document.webkitFullscreenElement) return null;
+        let best = null;
+        for (const v of document.querySelectorAll("video")) {
+            if (v.paused || v.ended || v.muted || v.volume === 0 || v.readyState < 3) continue;
+            if (v.webkitPresentationMode !== "inline" || !v.webkitSupportsPresentationMode?.("picture-in-picture")) continue;
+            if (!best || v.clientWidth * v.clientHeight > best.clientWidth * best.clientHeight) best = v;
+        }
+        return best;
+    }
+
+    // tabby's setting and whether Safari has the tab muted, asked once a video plays with sound,
+    // so the switch itself never waits. tabby tells the page when either changes.
+    let allowed = null;
+    async function ask() {
+        try { allowed = !!(await browser.runtime.sendMessage({ type: "pip" }))?.pip; } catch { allowed = null; }
+    }
+    function heard(event) {
+        const v = event.target;
+        if (allowed === null && v instanceof HTMLVideoElement && !v.paused && !v.muted && v.volume > 0) ask();
+    }
+    document.addEventListener("playing", heard, true);
+    document.addEventListener("volumechange", heard, true);
+    browser.runtime.onMessage.addListener((message) => {
+        if (message?.type !== "pip-changed") return;
+        allowed = null;
+        if (playing()) ask();
+    });
+
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+            const v = moved;
+            moved = null;
+            if (v && v.isConnected && v.webkitPresentationMode === "picture-in-picture") v.webkitSetPresentationMode("inline");
+            if (v) { allowed = null; ask(); }   // the tab may have been muted meanwhile
+            return;
+        }
+        const v = playing();
+        if (!v || !allowed) return;
+        // After this event a closing tab gets pagehide: leave its video alone.
+        setTimeout(() => {
+            if (leaving || !document.hidden || v.paused || v.webkitPresentationMode !== "inline") return;
+            v.webkitSetPresentationMode("picture-in-picture");
+            moved = v;
+        }, 0);
+    }, true);
+})();

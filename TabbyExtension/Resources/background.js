@@ -131,44 +131,22 @@ async function probeIcon(tabId) {
 
 // ---------- picture in picture ----------
 // Like Arc: switch away from a tab playing a video and the video follows you in Picture in Picture;
-// switch back and it returns to the page. Safari allows this without a click once the video plays
-// with sound. Only the tab just left is looked at, and only if it's making sound.
+// switch back and it returns to the page. pip.js does it inside the page the moment Safari hides
+// it, and asks here first: tabby's setting, and whether Safari has the tab muted.
 
 let autoPiP = true;        // tabby's "Picture in Picture on Tab Switch" setting
-const inPiP = new Set();   // tabs whose video tabby put into Picture in Picture
 
-// The largest unmuted video playing in the frame goes into Picture in Picture.
-const ENTER_PIP = `(() => {
-    if (document.pictureInPictureElement || document.webkitFullscreenElement) return false;
-    let best = null;
-    for (const v of document.querySelectorAll("video")) {
-        if (v.paused || v.ended || v.muted || v.volume === 0 || v.readyState < 3) continue;
-        if (v.webkitPresentationMode !== "inline" || !v.webkitSupportsPresentationMode?.("picture-in-picture")) continue;
-        if (!best || v.clientWidth * v.clientHeight > best.clientWidth * best.clientHeight) best = v;
-    }
-    if (!best) return false;
-    best.webkitSetPresentationMode("picture-in-picture");
-    window.tabbyPiPVideo = best;
-    return true;
-})()`;
+browser.runtime.onMessage.addListener((message, sender) => {
+    if (message?.type !== "pip") return;
+    const muted = sender.tab?.mutedInfo?.muted ?? tabs.get(sender.tab?.id)?.muted;
+    return Promise.resolve({ pip: autoPiP && !muted });
+});
 
-// Back into the page, if tabby put it in Picture in Picture and it's still there.
-const LEAVE_PIP = `(() => {
-    const v = window.tabbyPiPVideo;
-    window.tabbyPiPVideo = null;
-    if (v && v.isConnected && v.webkitPresentationMode === "picture-in-picture") v.webkitSetPresentationMode("inline");
-})()`;
-
-async function pictureInPicture(tabId, previousId) {
-    if (inPiP.delete(tabId)) {
-        try { await browser.tabs.executeScript(tabId, { code: LEAVE_PIP, allFrames: true }); } catch { /* closed or reloaded */ }
-    }
-    if (!autoPiP || previousId == null || previousId === tabId) return;
-    try {
-        if (!(await browser.tabs.get(previousId)).audible) return;
-        const results = await browser.tabs.executeScript(previousId, { code: ENTER_PIP, allFrames: true });
-        if (results.some(Boolean)) inPiP.add(previousId);
-    } catch { /* closed, or a page extensions can't script */ }
+// Pages playing video ask again after the setting or a tab's mute changes.
+function pipChanged(tabId) {
+    const notify = (id) => browser.tabs.sendMessage(id, { type: "pip-changed" }).catch(() => {});
+    if (tabId != null) return notify(tabId);
+    browser.tabs.query({}).then((all) => all.forEach((t) => notify(t.id)), () => {});
 }
 
 async function loadSettings() {
@@ -383,7 +361,6 @@ async function capture(windowId, tabId) {
 // ---------- browser events ----------
 
 browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
-    pictureInPicture(tabId, listFor(windowId)[0]);
     const pending = closing.get(windowId);
     closing.delete(windowId);
     // Safari's neighbour after a close; tabby is switching back to `target` instead.
@@ -418,6 +395,7 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
                          || "mutedInfo" in change)) {
         scheduleFlush();
     }
+    if ("mutedInfo" in change) pipChanged(tabId);
     if (change.status === "complete") {
         probeIcon(tabId);
         if (tab.active) scheduleCapture(tab.windowId, tabId, 150);
@@ -426,7 +404,6 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
 
 browser.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
     if (!isWindowClosing) returnToPrevious(tabId, windowId);
-    inPiP.delete(tabId);
     lastActivation.delete(windowId);
     detach(tabId, windowId);
     tabs.delete(tabId);
@@ -552,6 +529,7 @@ async function onAppMessage(message) {
         try {
             await browser.tabs.update(tabId, { muted });
             t.muted = muted;
+            pipChanged(tabId);
             if (inTop(tabId)) flush();
         } catch (e) {
             console.warn("tabby: mute failed", e);
@@ -569,7 +547,10 @@ async function onAppMessage(message) {
             try { await browser.windows.create({}); } catch (e2) { send({ type: "log", text: `create failed: ${e2}` }); }
         }
     } else if (name === "settings") {
-        if (typeof info.autoPiP === "boolean") autoPiP = info.autoPiP;
+        if (typeof info.autoPiP === "boolean" && info.autoPiP !== autoPiP) {
+            autoPiP = info.autoPiP;
+            pipChanged();
+        }
     } else if (name === "capture") {
         // tabby is starting a switch.
         refreshAudible();
