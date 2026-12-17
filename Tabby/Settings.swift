@@ -51,6 +51,16 @@ enum Settings {
         }
     }
 
+    /// Picture in Picture on tab switch, as in Arc; kept where the extension can read it. On by default.
+    static var autoPictureInPicture: Bool {
+        get { Shared.autoPictureInPicture }
+        set {
+            guard newValue != autoPictureInPicture else { return }
+            Shared.autoPictureInPicture = newValue
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
     /// Check GitHub for a new release once a day. On by default.
     static var automaticUpdateChecks: Bool {
         get { UserDefaults.standard.object(forKey: "automaticUpdateChecks") as? Bool ?? true }

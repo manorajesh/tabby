@@ -181,6 +181,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 Settings.copyLinkShortcut = on
                 return on
             }),
+            viewItem(SwitchRow(title: "Picture in Picture on Tab Switch", isOn: Settings.autoPictureInPicture) {
+                [weak self] on in
+                Settings.autoPictureInPicture = on
+                self?.bridge.sendSettings()
+                return on
+            }),
             viewItem(SwitchRow(title: "Launch at Login", isOn: LoginItem.isEnabled,
                                onChange: { [weak self] in self?.setLoginItem($0) ?? false })),
             viewItem(SwitchRow(title: "Check for Updates Daily", isOn: Settings.automaticUpdateChecks) { [weak self] on in

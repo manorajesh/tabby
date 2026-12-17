@@ -149,3 +149,36 @@ test("reconnecting to tabby backs off while it isn't running", async () => {
     }
     assert.deepEqual(delays, [2000, 4000, 8000, 16000, 32000, 60000, 60000]);
 });
+
+test("picture in picture follows the playing tab, like Arc", async () => {
+    const { tabs, activate, events } = await setup();
+    const scripts = [];
+    let playing = new Set([1]);
+    tabs.get = async id => ({ id, audible: playing.has(id) });
+    tabs.executeScript = async (id, { code }) => {
+        const kind = code.includes('"picture-in-picture")') && code.includes("best") ? "enter" : "leave";
+        scripts.push(`${kind} ${id}`);
+        return [kind === "enter"];
+    };
+    activate(2);                           // leave the playing tab 1
+    await settle(); await settle();
+    assert.deepEqual(scripts, ["enter 1"]);
+    activate(3);                           // between other tabs: nothing
+    await settle(); await settle();
+    assert.deepEqual(scripts, ["enter 1"]);
+    activate(1);                           // back: the video returns to the page
+    await settle(); await settle();
+    assert.deepEqual(scripts, ["enter 1", "leave 1"]);
+
+    playing = new Set();                   // a silent tab is left alone
+    activate(2);
+    await settle(); await settle();
+    assert.deepEqual(scripts, ["enter 1", "leave 1"]);
+
+    playing = new Set([2]);                // turned off from tabby's settings
+    events["port.onMessage"]({ name: "settings", userInfo: { autoPiP: false } });
+    await settle();
+    activate(1);
+    await settle(); await settle();
+    assert.deepEqual(scripts, ["enter 1", "leave 1"]);
+});

@@ -251,6 +251,16 @@ final class SafariBridge {
         }
     }
 
+    /// Tells the running extension the settings it uses; it asks for them itself when it starts.
+    func sendSettings() {
+        SFSafariApplication.dispatchMessage(
+            withName: "settings", toExtensionWithIdentifier: Shared.extensionBundleID,
+            userInfo: ["autoPiP": Settings.autoPictureInPicture]
+        ) { error in
+            if let error { log.error("dispatch settings failed: \(error.localizedDescription, privacy: .public)") }
+        }
+    }
+
     /// Asks the extension to refresh the current tab's thumbnail.
     func requestCapture() {
         SFSafariApplication.dispatchMessage(
