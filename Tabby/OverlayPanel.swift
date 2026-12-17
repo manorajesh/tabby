@@ -354,7 +354,6 @@ final class OverlayPanel: NSPanel {
             break
         }
         isAnimating = true
-        HideTiming.start()   // TEMP: measuring whether the close plays out
         // Clicks go to Safari while the switcher dissolves.
         ignoresMouseEvents = true
         generation += 1
@@ -371,7 +370,6 @@ final class OverlayPanel: NSPanel {
     }
 
     private func finishHiding() {
-        HideTiming.finish(opacity: host.layer?.presentation()?.opacity)   // TEMP
         isAnimating = false
         orderOut(nil)
         if let layer = host.layer {
@@ -755,35 +753,3 @@ final class PointerView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// TEMP: times the switcher's close in real use. Logs when the window is removed, how visible it
-/// still was, and the longest stall of the main thread (which drives the cards' blur) meanwhile.
-enum HideTiming {
-    private static var started: CFTimeInterval?
-    private static var timer: Timer?
-    private static var last: CFTimeInterval = 0
-    private static var longestGap: CFTimeInterval = 0
-
-    static func start() {
-        started = CACurrentMediaTime()
-        last = started!
-        longestGap = 0
-        timer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 240, repeats: true) { _ in
-            let now = CACurrentMediaTime()
-            longestGap = max(longestGap, now - last)
-            last = now
-        }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
-    }
-
-    static func finish(opacity: Float?) {
-        guard let started else { return }
-        let now = CACurrentMediaTime()
-        longestGap = max(longestGap, now - last)
-        timer?.invalidate()
-        timer = nil
-        self.started = nil
-        log.info("hide timing: removed after \(Int((now - started) * 1000), privacy: .public) ms, opacity then \(String(format: "%.3f", opacity ?? -1), privacy: .public), longest main-thread stall \(Int(longestGap * 1000), privacy: .public) ms")
-    }
-}
