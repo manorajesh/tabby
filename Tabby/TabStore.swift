@@ -66,11 +66,11 @@ final class TabStore {
         reloadThumbs()
     }
 
-    /// Decodes new or changed thumbnails for tabs that are in some window's top list; drops the rest.
     /// Whether the extension has ever sent a tab preview, which needs website access.
     static var hasReceivedPreview: Bool { UserDefaults.standard.bool(forKey: previewKey) }
     private static let previewKey = "hasReceivedPreview"
 
+    /// Decodes new or changed thumbnails for tabs that are in some window's top list; drops the rest.
     func reloadThumbs() {
         var wanted = Set<String>()
         for state in profiles.values {
@@ -80,17 +80,54 @@ final class TabStore {
                 }
             }
         }
+        wantedThumbs = wanted
         thumbs = thumbs.filter { wanted.contains($0.key) }
+        onChange?()
 
-        if let dir = Shared.thumbsDir {
+        // Checking files and decoding happen off the main thread, so a thumbnail arriving while
+        // the switcher is up never holds up a frame.
+        guard let dir = Shared.thumbsDir else { return }
+        let known = thumbs.mapValues(\.date)
+        let size = DecodeSize(target: OverlayPanel.Metrics.current.maxThumbSize,
+                              backing: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)
+        decodeSize = size
+        decodeQueue.async { [weak self] in
+            var changes: [String: (date: Date, image: CGImage)?] = [:]
             for name in wanted {
                 let url = dir.appending(path: name)
                 guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                else { thumbs[name] = nil; continue }
-                if let cached = thumbs[name], cached.date >= date { continue }
-                if let image = Self.decode(url) { thumbs[name] = (date, image) }
+                else { if known[name] != nil { changes[name] = .some(nil) }; continue }
+                if let cached = known[name], cached >= date { continue }
+                if let image = Self.decode(url, size: size) { changes[name] = (date, image) }
             }
+            guard !changes.isEmpty else { return }
+            DispatchQueue.main.async { self?.apply(changes, size: size) }
         }
+    }
+
+    private struct DecodeSize: Equatable {
+        let target: CGSize
+        let backing: CGFloat
+    }
+
+    private let decodeQueue = DispatchQueue(label: "dev.mano.tabby.thumbs", qos: .userInitiated)
+    private var wantedThumbs = Set<String>()
+    private var decodeSize: DecodeSize?
+
+    /// Takes decoded thumbnails that are still wanted and newer than what's held.
+    private func apply(_ changes: [String: (date: Date, image: CGImage)?], size: DecodeSize) {
+        guard size == decodeSize else { return } // decoded for a switcher size that has since changed
+        var changed = false
+        for (name, change) in changes where wantedThumbs.contains(name) {
+            guard let change else {
+                if thumbs.removeValue(forKey: name) != nil { changed = true }
+                continue
+            }
+            if let cached = thumbs[name], cached.date >= change.date { continue }
+            thumbs[name] = change
+            changed = true
+        }
+        guard changed else { return }
         if !thumbs.isEmpty, !Self.hasReceivedPreview {
             UserDefaults.standard.set(true, forKey: Self.previewKey)
         }
@@ -99,15 +136,13 @@ final class TabStore {
 
     /// Decodes a thumbnail at exactly the pixel size the overlay draws it (aspect-fill), using
     /// ImageIO's high-quality downscaler: sharp on screen, and no larger in memory than needed.
-    private static func decode(_ url: URL) -> CGImage? {
+    private static func decode(_ url: URL, size: DecodeSize) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? CGFloat, let h = props[kCGImagePropertyPixelHeight] as? CGFloat,
               w > 0, h > 0
         else { return nil }
-        let backing = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
-        let target = OverlayPanel.Metrics.current.maxThumbSize
-        let fill = max(target.width * backing / w, target.height * backing / h)
+        let fill = max(size.target.width * size.backing / w, size.target.height * size.backing / h)
         guard fill < 1 else {
             return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         }

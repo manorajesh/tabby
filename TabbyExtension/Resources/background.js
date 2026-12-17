@@ -208,7 +208,7 @@ async function capture(windowId, tabId) {
     try {
         const [active] = await browser.tabs.query({ active: true, windowId });
         if (!active || (tabId != null && active.id !== tabId)) return;
-        const data = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 92 });
+        const data = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 80 });
         if (data) send({ type: "thumb", tabId: active.id, data });
     } catch (_) {
         // Pages Safari won't capture (start page, other extensions' pages) keep their old thumbnail.

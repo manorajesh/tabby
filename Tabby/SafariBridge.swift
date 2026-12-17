@@ -106,21 +106,19 @@ final class SafariBridge {
 
     // MARK: Switching tabs
 
-    /// Switches Safari's front window to `tab` with raw Apple Events, the fastest route (about
+    /// Switches Safari's front window to `tab` with one raw Apple Event, the fastest route (about
     /// 30ms quicker than messaging the extension). If Automation is denied, or the tab has moved
     /// since the extension last reported its position, the extension switches by tab id instead.
-    /// `inBackground` sends the Apple Events from a background queue, so the main thread stays
-    /// free (the switcher's animation runs on it); otherwise they block until Safari replies.
-    func activate(tab: TabInfo, profile: String, inBackground: Bool = false) {
+    /// The Apple Event goes out from a background queue, so the main thread stays free for the
+    /// switcher's animation and the next key press.
+    func activate(tab: TabInfo, profile: String) {
         let start = DispatchTime.now()
-        let canSwitch = tab.index >= 0 && !tab.url.isEmpty
-        guard inBackground, canSwitch, automationAllowed != false else {
-            if canSwitch, switchByIndex(tab.index + 1, expectedURL: tab.url) { logSwitch(since: start); return }
+        guard tab.index >= 0, !tab.url.isEmpty, automationAllowed != false else {
             activateWithExtension(tab: tab, profile: profile)
             return
         }
         switchQueue.async {
-            let switched = self.switchByIndex(tab.index + 1, expectedURL: tab.url)
+            let switched = self.switchTo(index: tab.index + 1, expectedURL: tab.url)
             DispatchQueue.main.async {
                 if switched { self.logSwitch(since: start) } else { self.activateWithExtension(tab: tab, profile: profile) }
             }
@@ -146,12 +144,15 @@ final class SafariBridge {
 
     /// Safari's ordinary next/previous tab, used where Tabby has no recent-tab list.
     func cycleInTabOrder(reverse: Bool) {
-        let window = Self.frontWindow
-        guard let count = send(Self.countTabs(in: window))?.int32Value, count > 1,
-              let current = send(Self.get(Self.property("pidx", of: Self.property("cTab", of: window))))?.int32Value
-        else { return }
-        let next = ((Int(current) - 1 + (reverse ? -1 : 1)) % Int(count) + Int(count)) % Int(count) + 1
-        _ = send(Self.set(Self.property("cTab", of: window), to: Self.tab(next, of: window)))
+        guard automationAllowed != false else { return }
+        switchQueue.async {
+            let window = Self.frontWindow
+            guard let count = self.send(Self.countTabs(in: window))?.int32Value, count > 1,
+                  let current = self.send(Self.get(Self.property("pidx", of: Self.property("cTab", of: window))))?.int32Value
+            else { return }
+            let next = ((Int(current) - 1 + (reverse ? -1 : 1)) % Int(count) + Int(count)) % Int(count) + 1
+            _ = self.send(Self.set(Self.property("cTab", of: window), to: Self.tab(next, of: window)))
+        }
     }
 
     /// nil until known. Asking ahead of time keeps the one-time consent prompt out of a switch.
@@ -226,12 +227,28 @@ final class SafariBridge {
     // Built by hand instead of compiling AppleScript: on macOS 27 every AppleScript compile runs
     // an in-process XProtect scan whose YARA rules stay cached (~12 MB) for the process lifetime.
 
-    private func switchByIndex(_ index: Int, expectedURL: String) -> Bool {
-        let tab = Self.tab(index, of: Self.frontWindow)
-        guard let url = send(Self.get(Self.property("pURL", of: tab)))?.stringValue, url == expectedURL else {
+    /// One round trip: Safari makes current the tab at `index` only if it still shows
+    /// `expectedURL`, and replies with an error when no tab matches.
+    private func switchTo(index: Int, expectedURL: String) -> Bool {
+        let window = Self.frontWindow
+        let match = Self.tab(where: [("pidx", NSAppleEventDescriptor(int32: Int32(index))),
+                                     ("pURL", NSAppleEventDescriptor(string: expectedURL))], in: window)
+        return perform(Self.set(Self.property("cTab", of: window), to: match))
+    }
+
+    /// Sends a command and reports whether Safari carried it out.
+    private func perform(_ event: NSAppleEventDescriptor) -> Bool {
+        do {
+            let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 1)
+            let error = reply.paramDescriptor(forKeyword: keyErrorNumber)?.int32Value ?? 0
+            if error != 0 { log.info("apple event refused: \(error)") }
+            return error == 0
+        } catch {
+            let code = (error as NSError).code
+            if code == Int(errAEEventNotPermitted) { DispatchQueue.main.async { self.automationAllowed = false } }
+            log.error("apple event failed: \(code)")
             return false
         }
-        return send(Self.set(Self.property("cTab", of: Self.frontWindow), to: tab)) != nil
     }
 
     /// Safe off the main thread: the permission is only read and changed on main.
@@ -270,6 +287,25 @@ final class SafariBridge {
 
     private static func tab(_ index: Int, of window: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         specifier("bTab", form: "indx", data: NSAppleEventDescriptor(int32: Int32(index)), in: window)
+    }
+
+    /// `first tab of window whose p1 = v1 and p2 = v2 …`, resolved by Safari in one request.
+    static func tab(where tests: [(property: String, value: NSAppleEventDescriptor)],
+                    in window: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+        let examined = NSAppleEventDescriptor(descriptorType: typeObjectBeingExamined, data: nil)!
+        let terms = NSAppleEventDescriptor.list()
+        for (i, test) in tests.enumerated() {
+            let comparison = NSAppleEventDescriptor.record().coerce(toDescriptorType: typeCompDescriptor)!
+            comparison.setDescriptor(NSAppleEventDescriptor(enumCode: OSType(kAEEquals)), forKeyword: AEKeyword(keyAECompOperator))
+            comparison.setDescriptor(property(test.property, of: examined), forKeyword: AEKeyword(keyAEObject1))
+            comparison.setDescriptor(test.value, forKeyword: AEKeyword(keyAEObject2))
+            terms.insert(comparison, at: i + 1)
+        }
+        let all = NSAppleEventDescriptor.record().coerce(toDescriptorType: typeLogicalDescriptor)!
+        all.setDescriptor(NSAppleEventDescriptor(enumCode: OSType(kAEAND)), forKeyword: AEKeyword(keyAELogicalOperator))
+        all.setDescriptor(terms, forKeyword: AEKeyword(keyAELogicalTerms))
+        let matching = specifier("bTab", form: "test", data: all, in: window)
+        return specifier("bTab", form: "indx", data: NSAppleEventDescriptor(int32: 1), in: matching)
     }
 
     static func property(_ name: String, of object: NSAppleEventDescriptor) -> NSAppleEventDescriptor {

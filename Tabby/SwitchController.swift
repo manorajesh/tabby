@@ -125,8 +125,7 @@ final class SwitchController {
         guard s.selected > 0, s.selected < s.context.tabs.count else { return }
         let tab = s.context.tabs[s.selected]
         store.markActivated(profile: s.context.profile, windowId: s.context.windowId, tabID: tab.id)
-        // While the switcher animates away, keep the main thread free for it.
-        bridge.activate(tab: tab, profile: s.context.profile, inBackground: Settings.animateSwitcher)
+        bridge.activate(tab: tab, profile: s.context.profile)
         SwitchCounter.increment()
     }
 

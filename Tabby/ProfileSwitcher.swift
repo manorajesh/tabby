@@ -119,12 +119,14 @@ final class ProfileSwitcher {
         ) { error in
             if let error { log.error("dispatch newWindow failed: \(error.localizedDescription, privacy: .public)") }
         }
-        let known = Set(safariWindows().map(\.id))
+        let known = Set(windowIDs())
         var tries = 0
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             tries += 1
-            if let new = self.safariWindows().first(where: { $0.visible && !known.contains($0.id) }) {
+            // One round trip per check; the full listing only once a new window shows up.
+            if self.windowIDs().contains(where: { !known.contains($0) }),
+               let new = self.safariWindows().first(where: { $0.visible && !known.contains($0.id) }) {
                 timer.invalidate()
                 self.windowProfile[new.id] = profileID
                 if let name = new.profileName, self.names[profileID] != name { self.names[profileID] = name }
@@ -212,7 +214,10 @@ final class ProfileSwitcher {
         return (0..<list.numberOfItems).compactMap { list.atIndex($0 + 1) }
     }
 
-    /// Front to back. Five round trips, whatever the number of windows.
+    /// Every window's id, front to back, in one round trip.
+    private func windowIDs() -> [Int] { every("ID  ").map { Int($0.int32Value) } }
+
+    /// Front to back. Six round trips, whatever the number of windows.
     func safariWindows() -> [SafariWindow] {
         let ids = every("ID  "), titles = every("pnam"), bounds = every("pbnd"), visible = every("pvis")
         let currentTabs = SafariBridge.property("cTab", of: Self.allWindows)
