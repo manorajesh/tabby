@@ -2,7 +2,7 @@
     "manifest_version": 2,
     "name": "tabby",
     "description": "Switch recent tabs with Control-Tab and Safari profiles with Control-1 through Control-9.",
-    "version": "1.9.0",
+    "version": "1.9.1",
     "icons": {
         "48": "icon-48.png",
         "96": "icon-96.png",
