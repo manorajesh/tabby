@@ -36,7 +36,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         // The menu is already wide enough for the settings section: an open menu doesn't widen
         // when items are added.
         let font = NSFont.menuFont(ofSize: 0)
-        let widest = ["Switched tabs 999,999 times", "Turn On Safari Extension…"]
+        let widest = ["Switched tabs 999,999 times", "Turn On Safari Extension…", "Picture in Picture on Tab Switch"]
             .map { NSAttributedString(string: $0, attributes: [.font: font]).size().width }.max() ?? 0
         menu.minimumWidth = (MenuMetrics.titleX + widest + 72).rounded(.up)
     }
