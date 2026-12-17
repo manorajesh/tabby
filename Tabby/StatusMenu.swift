@@ -326,6 +326,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         return [
             viewItem(history),
             viewItem(size),
+            viewItem(SwitchRow(title: "Animate Switcher", isOn: Settings.animateSwitcher) { on in
+                Settings.animateSwitcher = on
+                return on
+            }),
+            // For comparing the two animations; goes once one is chosen.
+            viewItem(SwitchRow(title: "Real Materialize (Pill Glass)", isOn: Settings.realMaterialize) { on in
+                Settings.realMaterialize = on
+                return on
+            }),
             profiles,
             viewItem(SwitchRow(title: "Copy Link with ⇧⌘C", isOn: Settings.copyLinkShortcut) { on in
                 Settings.copyLinkShortcut = on

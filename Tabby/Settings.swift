@@ -31,6 +31,27 @@ enum Settings {
         }
     }
 
+    /// The switcher materializes and dissolves; off, it appears and goes instantly. On by default.
+    static var animateSwitcher: Bool {
+        get { UserDefaults.standard.object(forKey: "animateSwitcher") as? Bool ?? true }
+        set {
+            guard newValue != animateSwitcher else { return }
+            UserDefaults.standard.set(newValue, forKey: "animateSwitcher")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
+    /// While comparing the two animations: on, SwiftUI's own materialize on its public glass (the
+    /// copied-link pill's look); off, a recreation of it on the switcher's usual glass.
+    static var realMaterialize: Bool {
+        get { UserDefaults.standard.object(forKey: "realMaterialize") as? Bool ?? true }
+        set {
+            guard newValue != realMaterialize else { return }
+            UserDefaults.standard.set(newValue, forKey: "realMaterialize")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
     /// Shift-Command-C copies the current page's URL, as in Arc. On by default.
     static var copyLinkShortcut: Bool {
         get { UserDefaults.standard.object(forKey: "copyLinkShortcut") as? Bool ?? true }

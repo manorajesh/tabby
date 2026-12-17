@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The switcher overlay: a borderless, non-activating panel hosting the SwiftUI switcher
-/// (`SwitcherView`). Built once and reused; it appears and disappears instantly.
+/// (`SwitcherView`). Built once and reused. It appears and goes instantly, or with the Animate
+/// Switcher setting, materializes and dissolves.
 ///
 /// The panel itself stays AppKit: SwiftUI can't make a window that never activates or takes focus
 /// from Safari, and tabby isn't the active app, so pointer tracking needs an always-active
@@ -82,6 +83,20 @@ final class OverlayPanel: NSPanel {
     private let host: NSHostingView<SwitcherView>
     private let pointer = PointerView()
     private(set) var isShown = false
+    /// Dissolving after `hide()`: the panel is still on screen.
+    private(set) var isAnimating = false
+    private var generation = 0
+    /// The settings preview appears and goes instantly, and lets clicks through.
+    private var isPreview = false
+
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private var style: SwitcherStyle {
+        guard Settings.animateSwitcher, !isPreview, !reduceMotion else { return .instant }
+        return Settings.realMaterialize ? .real : .recreated
+    }
+    /// The springs SwiftUI's materialize was measured with (`Materialize` uses the same).
+    private static let appear = Animation.snappy(duration: 0.17)
+    private static let disappear = Animation.smooth(duration: 0.13)
 
     init() {
         host = NSHostingView(rootView: SwitcherView(model: model))
@@ -165,6 +180,17 @@ final class OverlayPanel: NSPanel {
         model.lightness = lightness(of: store?.thumbnail(profile: profile, tabID: tabs[0].id))
         model.selected = max(0, min(selected, count - 1))
 
+        // Shown again while dissolving: it materializes back from where it is.
+        let appearing = !isShown || isAnimating
+        let returning = isAnimating
+        generation += 1
+        isAnimating = false
+        let style = returning ? model.style : self.style
+        if !returning {
+            model.style = style
+            model.shown = style == .instant
+        }
+
         setFrame(NSRect(x: origin.x - margin, y: origin.y - margin,
                         width: size.width + 2 * margin, height: size.height + 2 * margin), display: false)
         // Render before the panel appears, so its first frame is already the new switcher.
@@ -172,6 +198,17 @@ final class OverlayPanel: NSPanel {
         host.displayIfNeeded()
         orderFrontRegardless()
         isShown = true
+        ignoresMouseEvents = isPreview
+        guard appearing else { return }
+        switch style {
+        case .instant:
+            if let glass = model.glassView { Materialize.reset(glass: glass, fading: []) }
+        case .real:
+            withAnimation(Self.appear) { model.shown = true }
+        case .recreated:
+            withAnimation(Self.appear) { model.shown = true }
+            if let glass = model.glassView { Materialize.run(glass: glass, fading: [], appearing: true) }
+        }
     }
 
     private let examples = [("Start Page", "safari"), ("Maps", "map"), ("News", "newspaper"),
@@ -183,7 +220,7 @@ final class OverlayPanel: NSPanel {
     }
 
     func showPreview(over frame: NSRect) {
-        ignoresMouseEvents = true
+        isPreview = true
         level = .floating
         let tabs = (0..<Settings.historySize).map { i in
             TabInfo(id: i, title: examples[i % examples.count].0, url: "", index: i)
@@ -215,7 +252,29 @@ final class OverlayPanel: NSPanel {
     func hide() {
         guard isShown else { return }
         isShown = false
+        let style = model.style
+        guard style != .instant else { finishHiding(); return }
+        isAnimating = true
+        // Clicks go to Safari while the switcher dissolves.
+        ignoresMouseEvents = true
+        generation += 1
+        let current = generation
+        let done = { [weak self] in
+            guard let self, self.generation == current else { return }
+            self.finishHiding()
+        }
+        if style == .recreated, let glass = model.glassView {
+            withAnimation(Self.disappear) { model.shown = false }
+            Materialize.run(glass: glass, fading: [], appearing: false, completion: done)
+        } else {
+            withAnimation(Self.disappear) { model.shown = false } completion: { done() }
+        }
+    }
+
+    private func finishHiding() {
+        isAnimating = false
         orderOut(nil)
+        if let glass = model.glassView { Materialize.reset(glass: glass, fading: []) }
         // Don't keep thumbnails alive after the store has dropped them.
         model.cards = []
     }
@@ -279,7 +338,21 @@ struct SwitcherCard: Equatable {
     }
 }
 
+enum SwitcherStyle {
+    /// Appears and goes at once.
+    case instant
+    /// SwiftUI's materialize, on its public glass.
+    case real
+    /// `Materialize`'s recreation, on the switcher's usual glass.
+    case recreated
+}
+
 @Observable final class SwitcherModel {
+    var style = SwitcherStyle.instant
+    /// Whether the switcher is (becoming) visible; animated, it materializes and dissolves.
+    var shown = true
+    /// The usual glass, for `Materialize` to animate.
+    @ObservationIgnored weak var glassView: NSGlassEffectView?
     var layout = SwitcherLayout()
     var cards: [SwitcherCard] = []
     var selected = 0
@@ -297,7 +370,38 @@ struct SwitcherView: View {
         let m = layout.metrics
         let t = model.lightness
         let shape = RoundedRectangle(cornerRadius: m.outerRadius, style: .continuous)
-        VStack(spacing: 0) {
+        Group {
+            if model.style == .real {
+                // SwiftUI's own glass and materialize: the copied-link pill's look.
+                GlassEffectContainer {
+                    ZStack {
+                        if model.shown {
+                            cards
+                                .glassEffect(.regular.tint(.black.opacity(Glass.mix(0.25, 0.08, t))), in: shape)
+                                .glassEffectTransition(.materialize)
+                        }
+                    }
+                    .frame(width: layout.size.width, height: layout.size.height)
+                }
+            } else {
+                // The content fades with the glass's recreated materialize (`Materialize`).
+                cards
+                    .opacity(model.shown ? 1 : 0)
+                    .background {
+                        SwitcherGlass(model: model, radius: m.outerRadius, tint: Glass.mix(0.5, 0.16, t)).clipShape(shape)
+                    }
+            }
+        }
+        .padding(OverlayPanel.Metrics.shadowMargin)
+        .background { SwitcherShadow(radius: m.outerRadius).opacity(model.shown ? 1 : 0) }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var cards: some View {
+        let layout = model.layout
+        let m = layout.metrics
+        let t = model.lightness
+        return VStack(spacing: 0) {
             ForEach(layout.rowRanges, id: \.lowerBound) { row in
                 HStack(spacing: 0) {
                     ForEach(row, id: \.self) { i in
@@ -311,10 +415,6 @@ struct SwitcherView: View {
         }
         .padding(m.outerPadding)
         .frame(width: layout.size.width, height: layout.size.height)
-        .background { SwitcherGlass(radius: m.outerRadius, tint: Glass.mix(0.5, 0.16, t)).clipShape(shape) }
-        .padding(OverlayPanel.Metrics.shadowMargin)
-        .background { SwitcherShadow(radius: m.outerRadius) }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -401,12 +501,14 @@ struct CardView: View, Equatable {
 
 /// The panel's glass: the macOS app switcher's material, with a tint that adapts to the page.
 struct SwitcherGlass: NSViewRepresentable {
+    let model: SwitcherModel
     let radius: CGFloat
     let tint: CGFloat
 
     func makeNSView(context: Context) -> NSGlassEffectView {
         let view = NSGlassEffectView()
         Glass.useSwitcherMaterial(view, subdued: true)
+        model.glassView = view
         return view
     }
 
