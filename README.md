@@ -31,7 +31,8 @@
   Control or press Return to switch, or press Esc to cancel. Press W to close the selected tab, as Q quits
   an app in the macOS app switcher. You can also point at a tab, or click it. While the switcher is up,
   tabby briefly turns off Mission Control's Control-arrow shortcuts so the arrows reach it.
-  A tab playing sound shows a speaker after its title.
+  A tab playing sound shows a speaker after its title; press M to mute or unmute the selected tab.
+  With VoiceOver on, tabby reads each tab as you move to it.
 - **Control-1 through Control-9** switches Safari profiles in place, like Arc spaces.
   [Set up your profiles](#profiles) and choose their order.
 - **Shift-Command-C** copies the current page's URL, like Arc, and a small glass "Copied current URL"
