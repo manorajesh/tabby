@@ -232,3 +232,16 @@ import Testing
         #expect(MarkdownLink.make(title: title, url: url) == expected)
     }
 }
+
+/// Settings changes reach observers at once, on the main actor.
+@MainActor struct SettingsTests {
+    @Test func changesAreObservedSynchronously() {
+        var seen = 0
+        let token = Settings.observe { _ in seen += 1 }
+        defer { NotificationCenter.default.removeObserver(token) }
+        NotificationCenter.default.post(Settings.Changed())
+        #expect(seen == 1)
+        NotificationCenter.default.post(Settings.Changed())
+        #expect(seen == 2)
+    }
+}

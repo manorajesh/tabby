@@ -50,11 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         controller.keys = keys
         // Turning profile shortcuts off brings back any window they hid.
-        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                if !Settings.profileShortcuts { self?.profiles.restoreHiddenWindows() }
-                self?.updateStatusIcon()
-            }
+        settingsObservation = Settings.observe { [weak self] _ in
+            if !Settings.profileShortcuts { self?.profiles.restoreHiddenWindows() }
+            self?.updateStatusIcon()
         }
         store.onChange = { [weak self] in self?.stateChanged() }
         bridge.onFrontmostChange = { [weak self] isSafari in
@@ -198,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private var showsWarning = false
+    private var settingsObservation: NotificationCenter.ObservationToken?
 
     /// The cat, with an exclamation mark beside it when something needs attention, and a small dot
     /// at its lower right on a dev build.

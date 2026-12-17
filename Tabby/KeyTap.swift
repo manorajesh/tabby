@@ -58,10 +58,10 @@ final class KeyTap {
     init(onAction: @escaping (Action) -> Void) {
         self.onAction = onAction
         installHandler()
-        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateRegistration() }
-        }
+        settingsObservation = Settings.observe { [weak self] _ in self?.updateRegistration() }
     }
+
+    private var settingsObservation: NotificationCenter.ObservationToken?
 
     var isActive: Bool { !tabRefs.isEmpty }
 

@@ -14,22 +14,15 @@ final class SafariBridge {
     private(set) var extensionEnabled = false
     var onFrontmostChange: ((Bool) -> Void)?
     var onExtensionStateChange: (() -> Void)?
-    /// Safari has just opened.
-    var onLaunch: (() -> Void)?
+
+    private var activation: NotificationCenter.ObservationToken?
 
     init() {
-        let center = NSWorkspace.shared.notificationCenter
-        center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) {
-            [weak self] note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            if app?.bundleIdentifier == Self.bundleID { self?.onLaunch?() }
+        let workspace = NSWorkspace.shared
+        activation = workspace.notificationCenter.addObserver(of: workspace, for: .didActivateApplication) {
+            [weak self] message in self?.frontmostChanged(message.application)
         }
-        center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
-            [weak self] note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            MainActor.assumeIsolated { self?.frontmostChanged(app) }
-        }
-        frontmostChanged(NSWorkspace.shared.frontmostApplication)
+        frontmostChanged(workspace.frontmostApplication)
     }
 
     private func frontmostChanged(_ app: NSRunningApplication?) {

@@ -30,21 +30,21 @@ final class TabStore {
         }
         // A new history size changes which thumbnails are needed; a new switcher size changes the
         // size they're decoded at. Wait for a slider to settle before redoing the work.
-        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.settingsWork?.cancel()
-                let work = DispatchWorkItem {
-                    MainActor.assumeIsolated { self?.thumbs.removeAll(); self?.reloadThumbs() }
-                }
-                self?.settingsWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        settingsObservation = Settings.observe { [weak self] _ in
+            self?.settingsWork?.cancel()
+            // GCD, not a Task: main-actor tasks wait while a menu tracks, and the sliders are in one.
+            let work = DispatchWorkItem {
+                MainActor.assumeIsolated { self?.thumbs.removeAll(); self?.reloadThumbs() }
             }
+            self?.settingsWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
         }
         favicons.onLoad = { [weak self] in self?.onChange?() }
         reloadState()
     }
 
     private var settingsWork: DispatchWorkItem?
+    private var settingsObservation: NotificationCenter.ObservationToken?
 
     /// A store holding `states`, without watching the shared container: for tests.
     init(states: [ProfileState]) {
