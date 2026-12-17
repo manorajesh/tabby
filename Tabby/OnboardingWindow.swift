@@ -194,7 +194,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
             "In Safari, hold Control and press Tab. Press Tab again to move along, Shift-Tab to go back, "
             + "and let go of Control to switch. Esc cancels."))
         let login = NSButton(checkboxWithTitle: "Open tabby at login", target: self, action: #selector(toggleLogin(_:)))
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        login.state = LoginItem.isEnabled ? .on : .off
         body.addArrangedSubview(login)
         body.addArrangedSubview(text("tabby lives in the menu bar. This guide is there too.", secondary: true))
     }
@@ -217,13 +217,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func toggleLogin(_ sender: NSButton) {
-        let service = SMAppService.mainApp
-        do {
-            if sender.state == .on { try service.register() } else { try service.unregister() }
-        } catch {
-            log.error("login item: \(error.localizedDescription, privacy: .public)")
-        }
-        sender.state = service.status == .enabled ? .on : .off
+        sender.state = LoginItem.setEnabled(sender.state == .on) ? .on : .off
     }
 
     private func startRefreshing() {

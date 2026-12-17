@@ -11,6 +11,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             app.run()
             return
         }
+        // Launch at Login is a launch agent, which brings tabby back after a crash; a copy opened any
+        // other way hands over to it, so the running copy is always the one launchd watches.
+        LoginItem.migrate()
+        registerLoginItemOnFirstLaunch()
+        if LoginItem.handOffToAgent() { exit(0) }
+
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
@@ -61,7 +67,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setUpStatusItem()
         updater.start()
-        registerLoginItemOnFirstLaunch()
         showOnboardingOnFirstLaunch()
     }
 
@@ -140,11 +145,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Login item
 
-    private func registerLoginItemOnFirstLaunch() {
+    private static func registerLoginItemOnFirstLaunch() {
         let key = "didRegisterLoginItem"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         UserDefaults.standard.set(true, forKey: key)
-        try? SMAppService.mainApp.register()
+        LoginItem.setEnabled(true)
     }
 
     // MARK: Menu bar

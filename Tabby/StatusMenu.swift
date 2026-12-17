@@ -181,7 +181,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 Settings.copyLinkShortcut = on
                 return on
             }),
-            viewItem(SwitchRow(title: "Launch at Login", isOn: SMAppService.mainApp.status == .enabled,
+            viewItem(SwitchRow(title: "Launch at Login", isOn: LoginItem.isEnabled,
                                onChange: { [weak self] in self?.setLoginItem($0) ?? false })),
             viewItem(SwitchRow(title: "Check for Updates Daily", isOn: Settings.automaticUpdateChecks) { [weak self] on in
                 Settings.automaticUpdateChecks = on
@@ -247,13 +247,5 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     @objc private func openFallbackNote() { NSWorkspace.shared.open(AppInfo.repoURL.appending(path: "issues")) }
 
     /// Returns whether tabby now opens at login.
-    private func setLoginItem(_ on: Bool) -> Bool {
-        let service = SMAppService.mainApp
-        do {
-            if on { try service.register() } else { try service.unregister() }
-        } catch {
-            log.error("login item: \(error.localizedDescription, privacy: .public)")
-        }
-        return service.status == .enabled
-    }
+    private func setLoginItem(_ on: Bool) -> Bool { LoginItem.setEnabled(on) }
 }

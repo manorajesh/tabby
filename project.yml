@@ -24,9 +24,15 @@ targets:
       - path: Tabby
         excludes:
           - AppIcon.icon/**
+          - LaunchAgents/**
       - path: Tabby/AppIcon.icon
         type: file
         buildPhase: resources
+      - path: Tabby/LaunchAgents/dev.mano.tabby.agent.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
       - Shared
     dependencies:
       - target: TabbyExtension

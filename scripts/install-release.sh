@@ -39,7 +39,11 @@ CHANNEL=$(/usr/libexec/PlistBuddy -c "Print :TabbyChannel" "$APP/Contents/Info.p
 [[ "$CHANNEL" == release ]] || { echo "$TAG is a $CHANNEL build: not installing." >&2; exit 1; }
 
 if [[ "$DEST" == /Applications/tabby.app ]]; then
-  pkill -x tabby 2>/dev/null && sleep 0.5 || true
+  # Run by its launch agent, tabby is restarted from the new copy below, as a kill would (Quit
+  # shows its hidden windows, and a plain kill is a crash the agent relaunches from the old copy).
+  AGENT=gui/$(id -u)/dev.mano.tabby.agent
+  if launchctl print "$AGENT" >/dev/null 2>&1; then AGENT_LOADED=1; else AGENT_LOADED=0; fi
+  if (( ! AGENT_LOADED )); then pkill -x tabby 2>/dev/null && sleep 0.5 || true; fi
 fi
 rm -rf "$DEST"
 ditto "$APP" "$DEST"
@@ -48,6 +52,6 @@ if [[ "$DEST" == /Applications/tabby.app ]]; then
   LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
   for built in build/Build/Products/*/[Tt]abby.app(N); do "$LSR" -u "$built" 2>/dev/null || true; done
   "$LSR" -f "$DEST"
-  open "$DEST"
+  if (( AGENT_LOADED )); then launchctl kickstart -k "$AGENT"; else open "$DEST"; fi
 fi
 echo "Installed $DEST: tabby $(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$DEST/Contents/Info.plist") release"
