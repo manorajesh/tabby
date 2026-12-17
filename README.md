@@ -27,7 +27,7 @@
 
 - **Tap Control-Tab** to jump back to your last tab. Tap again to flip between the two.
 - **Hold Control and press Tab** to open the switcher showing your recent tabs. Press Tab or
-  Shift-Tab to move through them, or hold the key to keep cycling; the arrow keys work too. Let go of
+  Shift-Tab, or the arrow keys, to move through them; hold one to keep cycling. Let go of
   Control or press Return to switch, or press Esc to cancel. Press W to close the selected tab, as Q quits
   an app in the macOS app switcher. You can also point at a tab, or click it. While the switcher is up,
   tabby briefly turns off Mission Control's Control-arrow shortcuts so the arrows reach it.

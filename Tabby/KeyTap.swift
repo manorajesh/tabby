@@ -35,6 +35,8 @@ final class KeyTap {
     private var copyLinkDown = false
     private var modifierPoll: DispatchSourceTimer?
     private var repeatTimer: Timer?
+    /// The held key the timer repeats.
+    private var repeatingKey: ID?
 
     private(set) var inSession = false
     private var safariFrontmost = false
@@ -138,9 +140,9 @@ final class KeyTap {
                 begin()
                 onAction(.begin(reverse: reverse))
             }
-            startRepeat(reverse: reverse)
+            startRepeat(id) { .step(reverse: reverse, isRepeat: true) }
         case (.tab, false), (.shiftTab, false):
-            stopRepeat()
+            stopRepeat(id)
             if inSession { onAction(.tabReleased) }
         case (.escape, true):
             guard inSession else { return }
@@ -159,6 +161,9 @@ final class KeyTap {
             guard inSession else { return }
             let direction: Direction = id == .left ? .left : id == .right ? .right : id == .up ? .up : .down
             onAction(.move(direction))
+            startRepeat(id) { .move(direction) }
+        case (.left, false), (.right, false), (.up, false), (.down, false):
+            stopRepeat(id)
         case (.copyLink, false):
             copyLinkDown = false
         case (.copyLink, true):
@@ -208,22 +213,27 @@ final class KeyTap {
         updateRegistration()
     }
 
-    /// Hot keys don't auto-repeat, so holding Tab is emulated at the user's key repeat rate.
-    private func startRepeat(reverse: Bool) {
+    /// Hot keys don't auto-repeat, so holding Tab or an arrow is emulated at the user's key repeat
+    /// rate. The last key pressed is the one that repeats.
+    private func startRepeat(_ key: ID, action: @escaping () -> Action) {
         stopRepeat()
+        repeatingKey = key
         let interval = max(NSEvent.keyRepeatInterval, 0.03)
         repeatTimer = Timer.scheduledTimer(withTimeInterval: NSEvent.keyRepeatDelay, repeats: false) { [weak self] _ in
             guard let self, self.inSession else { return }
-            self.onAction(.step(reverse: reverse, isRepeat: true))
+            self.onAction(action())
             self.repeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
                 guard let self, self.inSession else { return }
-                self.onAction(.step(reverse: reverse, isRepeat: true))
+                self.onAction(action())
             }
         }
     }
 
-    private func stopRepeat() {
+    /// Stops repeating; with a key, only if that key is the one repeating.
+    private func stopRepeat(_ key: ID? = nil) {
+        if let key, key != repeatingKey { return }
         repeatTimer?.invalidate()
         repeatTimer = nil
+        repeatingKey = nil
     }
 }
