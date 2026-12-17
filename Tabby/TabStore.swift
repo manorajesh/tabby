@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import ImageIO
 
 /// Holds what the extension last wrote to the shared container: per-profile MRU lists and
@@ -58,11 +57,7 @@ final class TabStore {
             }
         }
         profiles = loaded
-        for state in loaded.values {
-            for window in state.windows {
-                for tab in window.tabs { favicons.prefetch(for: tab) }
-            }
-        }
+        favicons.load(for: loaded.values.flatMap { $0.windows.flatMap(\.tabs) })
         reloadThumbs()
     }
 
@@ -157,78 +152,31 @@ final class TabStore {
     }
 }
 
-/// Favicons by icon URL: memory first, then ~/Library/Caches, then the network once.
-/// The icon URL is the one the page declares (read by the extension, as Safari's tab bar uses
-/// it); without one, or if it fails to load, the site's /favicon.ico.
+/// Favicons the extension fetched inside Safari and left in the shared container. tabby itself
+/// never fetches anything from the sites you visit.
 final class FaviconCache {
     private var images: [String: NSImage] = [:]
-    private var inFlight = Set<String>()
-    private var failed = Set<String>()
-    private let dir: URL = {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+
+    init() {
+        // Earlier versions fetched icons themselves and kept them in ~/Library/Caches.
+        let old = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appending(path: Shared.appBundleID, directoryHint: .isDirectory)
-        // Earlier builds keyed icons by host only.
-        try? FileManager.default.removeItem(at: base.appending(path: "favicons", directoryHint: .isDirectory))
-        let dir = base.appending(path: "icons", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }()
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        return URLSession(configuration: config)
-    }()
-
-    var onLoad: (() -> Void)?
-
-    /// Candidate icon URLs for a tab, best first.
-    private static func sources(for tab: TabInfo) -> [URL] {
-        guard let page = URL(string: tab.url), let scheme = page.scheme, scheme.hasPrefix("http"),
-              let host = page.host(), !host.isEmpty else { return [] }
-        var list: [URL] = []
-        if let declared = tab.favIconUrl.flatMap(URL.init(string:)) { list.append(declared) }
-        if let fallback = URL(string: "\(scheme)://\(host)/favicon.ico"), !list.contains(fallback) { list.append(fallback) }
-        return list
-    }
-
-    private func file(for url: URL) -> URL {
-        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
-        return dir.appending(path: digest.prefix(12).map { String(format: "%02x", $0) }.joined())
+        for name in ["icons", "favicons"] {
+            try? FileManager.default.removeItem(at: old.appending(path: name, directoryHint: .isDirectory))
+        }
     }
 
     func image(for tab: TabInfo) -> NSImage? {
-        for url in Self.sources(for: tab) {
-            if let image = images[url.absoluteString] { return image }
-        }
-        return nil
+        tab.icon.flatMap { images[$0] }
     }
 
-    func prefetch(for tab: TabInfo) {
-        // Load the best candidate that hasn't failed; fall back once the better one fails.
-        guard let url = Self.sources(for: tab).first(where: { !failed.contains($0.absoluteString) }) else { return }
-        let key = url.absoluteString
-        guard images[key] == nil, !inFlight.contains(key) else { return }
-        let file = file(for: url)
-        if let image = NSImage(contentsOf: file) {
-            images[key] = image
-            return
+    /// Loads the icons these tabs use and forgets the rest (such as a closed private window's).
+    func load(for tabs: [TabInfo]) {
+        let names = Set(tabs.compactMap(\.icon))
+        images = images.filter { names.contains($0.key) }
+        guard let dir = Shared.iconsDir else { return }
+        for name in names where images[name] == nil {
+            if let image = NSImage(contentsOf: dir.appending(path: name)), image.isValid { images[name] = image }
         }
-        inFlight.insert(key)
-        session.dataTask(with: url) { [weak self] data, response, _ in
-            let ok = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? (data != nil)
-            let image = ok ? data.flatMap(NSImage.init(data:)) : nil
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.inFlight.remove(key)
-                guard let image, let data, image.isValid else {
-                    self.failed.insert(key)
-                    self.prefetch(for: tab)
-                    return
-                }
-                self.images[key] = image
-                try? data.write(to: file, options: .atomic)
-                self.onLoad?()
-            }
-        }.resume()
     }
 }
