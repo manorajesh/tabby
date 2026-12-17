@@ -35,11 +35,19 @@ final class SafariBridge {
         }
     }
 
-    func refreshExtensionState() {
+    func refreshExtensionState(retries: Int = 3) {
         SFSafariExtensionManager.getStateOfSafariExtension(withIdentifier: Shared.extensionBundleID) { state, error in
             DispatchQueue.main.async {
-                let enabled = state?.isEnabled ?? false
-                if let error { log.error("extension state: \(error.localizedDescription, privacy: .public)") }
+                // An error isn't an answer (Safari reloading the extension after an update gives one
+                // for a moment): keep what was known and ask again shortly.
+                guard let state else {
+                    log.error("extension state: \(error?.localizedDescription ?? "none", privacy: .public)")
+                    if retries > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.refreshExtensionState(retries: retries - 1) }
+                    }
+                    return
+                }
+                let enabled = state.isEnabled
                 guard enabled != self.extensionEnabled else { return }
                 self.extensionEnabled = enabled
                 self.onExtensionStateChange?()
