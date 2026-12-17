@@ -74,7 +74,24 @@ final class ProfileSwitcher {
 
     // MARK: Switching
 
+    /// The profile pressed most recently, waiting to be switched to.
+    private var pendingNumber: Int?
+
+    /// Presses that come faster than a switch (each is a few Apple Events) don't queue up and
+    /// replay one after another: the switch runs on the next turn of the main loop, by which time
+    /// presses that arrived during the last one have all landed, and only the latest is used.
     func switchTo(number: Int) {
+        let scheduled = pendingNumber != nil
+        pendingNumber = number
+        guard !scheduled else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let number = self.pendingNumber else { return }
+            self.pendingNumber = nil
+            self.perform(number: number)
+        }
+    }
+
+    private func perform(number: Int) {
         let start = DispatchTime.now()
         let list = profiles
         guard number >= 1, number <= list.count else { NSSound.beep(); return }
