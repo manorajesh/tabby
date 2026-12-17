@@ -190,6 +190,8 @@ final class OverlayPanel: NSPanel {
             animation = chosenAnimation
             model.style = animation == .materialize ? .real : .instant
             model.shown = animation != .materialize
+            // Scale & Fade brings the cards into focus, as materialize does.
+            model.contentBlur = animation == .scale ? Self.contentBlur : 0
         }
         // AppKit's own window animations play on orderFront and orderOut.
         animationBehavior = switch animation {
@@ -215,9 +217,16 @@ final class OverlayPanel: NSPanel {
         }
     }
 
-    /// Scale & Fade: the whole switcher grows from 92% as it fades in, and shrinks a little as it
-    /// fades out. Core Animation springs, run by the render server. Interrupted, it carries on from
-    /// where it is.
+    /// How blurred the cards start and end, in points, as in SwiftUI's materialize.
+    private static let contentBlur: CGFloat = 10
+    /// Scale & Fade's springs: in, with a little bounce; out, quicker and without.
+    private static let scaleIn = (duration: 0.2, bounce: 0.1)
+    private static let scaleOut = (duration: 0.14, bounce: 0.0)
+
+    /// Scale & Fade: the switcher grows from 95% as it fades in, its glass's refraction building
+    /// and its cards coming into focus (as SwiftUI's materialize does, measured: blur 10 pt to 0);
+    /// going, all of it in reverse, to 97%. Core Animation springs run by the render server, and
+    /// the cards' blur on the same spring in SwiftUI. Interrupted, it carries on from where it is.
     private func scale(appearing: Bool, completion: (() -> Void)? = nil) {
         guard let layer = host.layer else { completion?(); return }
         let b = layer.bounds
@@ -229,9 +238,9 @@ final class OverlayPanel: NSPanel {
         let running = layer.animation(forKey: "scale.opacity") != nil
         let fromOpacity = running ? layer.presentation()?.opacity ?? 1 : (appearing ? 0 : 1)
         let fromTransform = running ? layer.presentation()?.transform ?? CATransform3DIdentity
-            : (appearing ? transform(0.92) : CATransform3DIdentity)
-        let spring = appearing ? CASpringAnimation(perceptualDuration: 0.24, bounce: 0.12)
-            : CASpringAnimation(perceptualDuration: 0.16, bounce: 0)
+            : (appearing ? transform(0.95) : CATransform3DIdentity)
+        let (duration, bounce) = appearing ? Self.scaleIn : Self.scaleOut
+        let spring = CASpringAnimation(perceptualDuration: duration, bounce: bounce)
         func animation(_ keyPath: String, from: Any, to: Any) -> CAAnimation {
             let a = spring.copy() as! CASpringAnimation
             a.keyPath = keyPath
@@ -246,11 +255,40 @@ final class OverlayPanel: NSPanel {
         CATransaction.setCompletionBlock(completion)
         layer.add(animation("opacity", from: fromOpacity, to: appearing ? 1 : 0), forKey: "scale.opacity")
         layer.add(animation("transform", from: NSValue(caTransform3D: fromTransform),
-                            to: NSValue(caTransform3D: appearing ? CATransform3DIdentity : transform(0.96))),
+                            to: NSValue(caTransform3D: appearing ? CATransform3DIdentity : transform(0.97))),
                   forKey: "scale.transform")
+        // The glass's refraction builds from none, as the material forms.
+        for backdrop in Self.backdrops(in: layer) {
+            guard let filter = backdrop.filters?.first as? NSObject,
+                  let name = filter.value(forKey: "name") as? String else { continue }
+            for key in Self.refractionKeys {
+                guard let own = (filter.value(forKey: key) as? NSNumber)?.doubleValue else { continue }
+                let keyPath = "filters.\(name).\(key)"
+                let from = running ? (backdrop.presentation()?.value(forKeyPath: keyPath) as? NSNumber)?.doubleValue ?? own
+                    : (appearing ? 0 : own)
+                backdrop.add(animation(keyPath, from: from, to: appearing ? own : 0), forKey: "scale." + key)
+            }
+        }
         CATransaction.commit()
         // Hand it to the render server now, before tabby blocks on Safari.
         CATransaction.flush()
+        withAnimation(.spring(duration: duration, bounce: bounce)) {
+            model.contentBlur = appearing ? 0 : Self.contentBlur
+        }
+    }
+
+    private static let refractionKeys = ["inputOuterRefractionAmount", "inputOuterRefractionHeight",
+                                         "inputInnerRefractionAmount", "inputInnerRefractionHeight"]
+
+    /// The glass's backdrop layers, whose filter draws its refraction.
+    private static func backdrops(in layer: CALayer) -> [CALayer] {
+        var found: [CALayer] = []
+        func walk(_ layer: CALayer) {
+            if String(describing: type(of: layer)) == "CABackdropLayer" { found.append(layer) }
+            layer.sublayers?.forEach(walk)
+        }
+        walk(layer)
+        return found
     }
 
     private let examples = [("Start Page", "safari"), ("Maps", "map"), ("News", "newspaper"),
@@ -330,8 +368,12 @@ final class OverlayPanel: NSPanel {
     private func finishHiding() {
         isAnimating = false
         orderOut(nil)
-        host.layer?.removeAnimation(forKey: "scale.opacity")
-        host.layer?.removeAnimation(forKey: "scale.transform")
+        if let layer = host.layer {
+            for animated in [layer] + Self.backdrops(in: layer) {
+                for key in animated.animationKeys() ?? [] where key.hasPrefix("scale.") { animated.removeAnimation(forKey: key) }
+            }
+        }
+        model.contentBlur = 0
         // Don't keep thumbnails alive after the store has dropped them.
         model.cards = []
     }
@@ -411,6 +453,8 @@ enum SwitcherStyle {
     var selected = 0
     /// The page behind the switcher: 0 dark, 1 light.
     var lightness: CGFloat = 0
+    /// Softens the cards while Scale & Fade brings them in or takes them away.
+    var contentBlur: CGFloat = 0
 }
 
 // MARK: - Views
@@ -438,6 +482,9 @@ struct SwitcherView: View {
                 }
             } else {
                 cards
+                    // One blur over all the cards, not one per piece of each card.
+                    .compositingGroup()
+                    .blur(radius: model.contentBlur)
                     .background {
                         SwitcherGlass(radius: m.outerRadius, tint: Glass.mix(0.5, 0.16, t)).clipShape(shape)
                     }
