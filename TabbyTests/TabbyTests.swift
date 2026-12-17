@@ -138,3 +138,102 @@ final class AppleEventTests: XCTestCase {
                        SafariBridge.code("cwin"))
     }
 }
+
+final class TabStoreTests: XCTestCase {
+    private func tab(_ id: Int, _ title: String, index: Int) -> TabInfo {
+        TabInfo(id: id, title: title, url: "https://example.com/\(id)", index: index)
+    }
+
+    /// Two profiles, "me" focused more recently; each window's tabs most recent first.
+    private func store() -> TabStore {
+        TabStore(states: [
+            ProfileState(profile: "me", focusedWindowId: 1, focusedAt: 200, updatedAt: 200, windows: [
+                WindowState(id: 1, tabs: [tab(10, "Mail", index: 0), tab(11, "News", index: 2), tab(12, "Docs", index: 1)]),
+                WindowState(id: 2, tabs: [tab(20, "Maps", index: 0), tab(21, "Music", index: 1)]),
+            ]),
+            ProfileState(profile: "work", focusedWindowId: 3, focusedAt: 100, updatedAt: 100, windows: [
+                WindowState(id: 3, tabs: [tab(30, "Tickets", index: 0), tab(31, "Wiki", index: 1)]),
+            ]),
+        ])
+    }
+
+    func testContextMatchesTheWindowTitle() throws {
+        let store = store()
+        let maps = try XCTUnwrap(store.context(windowTitle: "Maps"))
+        XCTAssertEqual(maps.profile, "me")
+        XCTAssertEqual(maps.windowId, 2)
+        let tickets = try XCTUnwrap(store.context(windowTitle: "Tickets"))
+        XCTAssertEqual(tickets.profile, "work")
+        XCTAssertEqual(tickets.tabs.map(\.id), [30, 31])
+    }
+
+    func testContextFallsBackToTheMostRecentlyFocusedWindow() throws {
+        let store = store()
+        for title in [nil, "", "Not a tab"] {
+            let context = try XCTUnwrap(store.context(windowTitle: title))
+            XCTAssertEqual(context.profile, "me")
+            XCTAssertEqual(context.windowId, 1)
+        }
+        XCTAssertNil(TabStore(states: []).context(windowTitle: "Mail"))
+    }
+
+    func testMarkClosedDropsTheTabAndShiftsLaterIndices() {
+        let store = store()
+        store.markClosed(profile: "me", windowId: 1, tabID: 12)
+        let tabs = store.tabs(profile: "me", windowId: 1) ?? []
+        XCTAssertEqual(tabs.map(\.id), [10, 11])
+        XCTAssertEqual(tabs.map(\.index), [0, 1])
+        store.markClosed(profile: "me", windowId: 1, tabID: 99)
+        store.markClosed(profile: "nobody", windowId: 1, tabID: 10)
+        XCTAssertEqual(store.tabs(profile: "me", windowId: 1)?.map(\.id), [10, 11])
+    }
+
+    func testMarkActivatedMovesTheTabToTheFront() {
+        let store = store()
+        store.markActivated(profile: "me", windowId: 1, tabID: 12)
+        XCTAssertEqual(store.tabs(profile: "me", windowId: 1)?.map(\.id), [12, 10, 11])
+        XCTAssertEqual(store.tabs(profile: "me", windowId: 2)?.map(\.id), [20, 21])
+    }
+
+    func testMarkMuted() {
+        let store = store()
+        store.markMuted(profile: "work", windowId: 3, tabID: 31, muted: true)
+        XCTAssertEqual(store.tabs(profile: "work", windowId: 3)?.map(\.muted), [nil, true])
+        store.markMuted(profile: "work", windowId: 3, tabID: 31, muted: false)
+        XCTAssertEqual(store.tabs(profile: "work", windowId: 3)?.map(\.muted), [nil, false])
+    }
+}
+
+final class SwitcherCardTests: XCTestCase {
+    func testWhatVoiceOverReads() {
+        var tab = TabInfo(id: 1, title: "Radio", url: "https://example.com", index: 0)
+        XCTAssertEqual(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken, "Radio")
+        tab.audible = true
+        XCTAssertEqual(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken, "Radio, playing audio")
+        tab.muted = true
+        XCTAssertEqual(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken, "Radio, muted")
+        tab.title = ""
+        XCTAssertEqual(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken, "example.com, muted")
+    }
+}
+
+final class MarkdownLinkTests: XCTestCase {
+    func testPlainLink() {
+        XCTAssertEqual(MarkdownLink.make(title: "Example", url: "https://example.com/a"), "[Example](https://example.com/a)")
+    }
+
+    func testEscapesBracketsAndBackslashes() {
+        XCTAssertEqual(MarkdownLink.make(title: "a [b] \\ c", url: "https://x.org"), "[a \\[b\\] \\\\ c](https://x.org)")
+    }
+
+    func testUntitledUsesTheURLAndNewlinesBecomeSpaces() {
+        XCTAssertEqual(MarkdownLink.make(title: "  ", url: "https://x.org"), "[https://x.org](https://x.org)")
+        XCTAssertEqual(MarkdownLink.make(title: "one\ntwo", url: "https://x.org"), "[one two](https://x.org)")
+    }
+
+    func testURLsWithSpacesOrParenthesesGoInAngleBrackets() {
+        XCTAssertEqual(MarkdownLink.make(title: "Wiki", url: "https://en.wikipedia.org/wiki/Tab_(GUI)"),
+                       "[Wiki](<https://en.wikipedia.org/wiki/Tab_(GUI)>)")
+        XCTAssertEqual(MarkdownLink.make(title: "x", url: "https://x.org/a b<c>"), "[x](<https://x.org/a b%3Cc%3E>)")
+    }
+}

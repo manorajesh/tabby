@@ -46,6 +46,8 @@ struct TabInfo: Codable, Equatable {
     var icon: String?
     /// Playing sound, as Safari's tab bar shows with a speaker.
     var audible: Bool? = nil
+    /// Muted in Safari, by its tab bar or from the switcher.
+    var muted: Bool? = nil
 }
 
 /// Most-recently-used tabs of one Safari window; `tabs[0]` is the active tab.

@@ -10,6 +10,7 @@ import AppKit
 /// - Pointer: moving over a card selects it; clicking switches to it.
 /// - Control released or Return: switch to the selection. Esc: cancel.
 /// - W: close the selected tab, as Q quits the selected app in the app switcher.
+/// - M: mute or unmute the selected tab.
 final class SwitchController {
     private struct Session {
         var context: TabStore.Context
@@ -59,6 +60,7 @@ final class SwitchController {
         case .tabReleased: scheduleShow(after: releaseGrace)
         case .move(let direction): move(direction)
         case .close: closeSelected()
+        case .mute: toggleMute()
         case .commit: commit()
         case .cancel: cancel()
         case .profile, .copyLink, .copyMarkdownLink: break
@@ -146,6 +148,21 @@ final class SwitchController {
         pendingShow = nil
         let frame = s.windowFrame ?? NSScreen.main?.visibleFrame ?? .zero
         overlay.show(tabs: s.context.tabs, profile: s.context.profile, selected: s.selected, over: frame, store: store)
+        overlay.announceSelection(after: "Closed")
+    }
+
+    /// Mutes or unmutes the selected tab; the card shows it at once, ahead of Safari's update.
+    private func toggleMute() {
+        guard var s = session, s.context.tabs.indices.contains(s.selected) else { return }
+        if !overlay.isShown { show() }
+        let muted = !(s.context.tabs[s.selected].muted ?? false)
+        s.context.tabs[s.selected].muted = muted
+        session = s
+        let tab = s.context.tabs[s.selected]
+        store.markMuted(profile: s.context.profile, windowId: s.context.windowId, tabID: tab.id, muted: muted)
+        bridge.setMuted(tab: tab, profile: s.context.profile, muted: muted)
+        overlay.refresh(tabs: s.context.tabs, profile: s.context.profile, store: store)
+        overlay.announce(muted ? "Muted" : "Unmuted")
     }
 
     private func scheduleShow(after delay: TimeInterval) {

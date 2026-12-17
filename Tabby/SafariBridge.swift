@@ -150,6 +150,16 @@ final class SafariBridge {
         }
     }
 
+    /// Mutes or unmutes `tab`, through the extension: Safari's scripting has no mute.
+    func setMuted(tab: TabInfo, profile: String, muted: Bool) {
+        SFSafariApplication.dispatchMessage(
+            withName: "mute", toExtensionWithIdentifier: Shared.extensionBundleID,
+            userInfo: ["tabId": tab.id, "profile": profile, "muted": muted]
+        ) { error in
+            if let error { log.error("dispatch mute failed: \(error.localizedDescription, privacy: .public)") }
+        }
+    }
+
     private func closeWithExtension(tab: TabInfo, profile: String) {
         SFSafariApplication.dispatchMessage(
             withName: "close", toExtensionWithIdentifier: Shared.extensionBundleID,

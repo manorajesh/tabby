@@ -14,6 +14,8 @@ final class KeyTap {
         case move(Direction)
         /// Control-W while the switcher is up: close the selected tab.
         case close
+        /// Control-M while the switcher is up: mute or unmute the selected tab.
+        case mute
         case commit
         case cancel
         /// Control-1…9: switch to that Safari profile.
@@ -29,7 +31,7 @@ final class KeyTap {
     private let onAction: (Action) -> Void
     private var handler: EventHandlerRef?
     private var tabRefs: [EventHotKeyRef] = []
-    /// Escape, Return, arrows and W: registered only while a switch is in progress.
+    /// Escape, Return, arrows, W and M: registered only while a switch is in progress.
     private var sessionRefs: [EventHotKeyRef] = []
     private var profileRefs: [EventHotKeyRef] = []
     private var copyLinkRefs: [EventHotKeyRef] = []
@@ -47,7 +49,7 @@ final class KeyTap {
     private static let signature: OSType = 0x5442_4259 // 'TBBY'
     private enum ID: UInt32 {
         case tab = 1, shiftTab, escape, copyLink, enter, close, left, right, up, down
-        case copyMarkdownLink = 20
+        case copyMarkdownLink = 20, mute
         case profile1 = 11, profile2, profile3, profile4, profile5, profile6, profile7, profile8, profile9
     }
     private static let digitKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
@@ -161,6 +163,9 @@ final class KeyTap {
         case (.close, true):
             guard inSession else { return }
             onAction(.close)
+        case (.mute, true):
+            guard inSession else { return }
+            onAction(.mute)
         case (.left, true), (.right, true), (.up, true), (.down, true):
             guard inSession else { return }
             let direction: Direction = id == .left ? .left : id == .right ? .right : id == .up ? .up : .down
@@ -189,7 +194,7 @@ final class KeyTap {
         // Control is held throughout, so these are all Control-something.
         SystemShortcuts.suspendArrows()
         let keys: [(Int, ID)] = [(kVK_Escape, .escape), (kVK_Return, .enter), (kVK_ANSI_KeypadEnter, .enter),
-                                 (kVK_ANSI_W, .close), (kVK_LeftArrow, .left), (kVK_RightArrow, .right),
+                                 (kVK_ANSI_W, .close), (kVK_ANSI_M, .mute), (kVK_LeftArrow, .left), (kVK_RightArrow, .right),
                                  (kVK_UpArrow, .up), (kVK_DownArrow, .down)]
         sessionRefs = keys.compactMap { register($0.0, controlKey, $0.1) }
         // Control's release is what commits; poll it only while a switch is in progress.

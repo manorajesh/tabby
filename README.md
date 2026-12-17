@@ -31,7 +31,8 @@
   Control or press Return to switch, or press Esc to cancel. Press W to close the selected tab, as Q quits
   an app in the macOS app switcher. You can also point at a tab, or click it. While the switcher is up,
   tabby briefly turns off Mission Control's Control-arrow shortcuts so the arrows reach it.
-  A tab playing sound shows a speaker after its title.
+  A tab playing sound shows a speaker after its title; press M to mute or unmute the selected tab.
+  With VoiceOver on, tabby reads each tab as you move to it.
 - **Control-1 through Control-9** switches Safari profiles in place, like Arc spaces.
   [Set up your profiles](#profiles) and choose their order.
 - **Shift-Command-C** copies the current page's URL, like Arc, and a small glass "Copied current URL"
@@ -61,7 +62,8 @@ tabby is a native menu bar app that uses about 20 MB of memory and no CPU while 
    Allow Safari control for profile shortcuts and faster tab switching. You can still switch tabs
    through the extension if you skip that permission.
 
-The guide is also in the menu bar, under the cat.
+The guide is also in the menu bar, under the cat. With **Launch at Login** on, macOS starts tabby at
+login and brings it straight back if it ever crashes; quitting from the menu keeps it quit.
 
 **Don't see tabby in Safari's extension list?** In Safari Settings → Advanced, turn on "Show features
 for web developers", then turn on Developer → "Allow unsigned extensions".
@@ -128,7 +130,8 @@ key only while Safari is frontmost, draws the switcher in SwiftUI with Liquid Gl
 with Apple Events (falling back to the extension).
 
 Favicons are fetched by the extension inside Safari, without cookies, and the app never loads them
-itself. Icons of private windows' tabs are kept apart and deleted when the last private window closes.
+itself. Icons of private windows' tabs are kept apart and deleted when the last private window closes,
+and private tabs never get a thumbnail: their cards show the site's icon.
 
 | File | Job |
 |---|---|

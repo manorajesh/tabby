@@ -12,8 +12,8 @@ settings:
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     SWIFT_VERSION: "5.0"
     ENABLE_HARDENED_RUNTIME: YES
-    MARKETING_VERSION: "1.6.0"
-    CURRENT_PROJECT_VERSION: "12"
+    MARKETING_VERSION: "1.7.0"
+    CURRENT_PROJECT_VERSION: "13"
     DEAD_CODE_STRIPPING: YES
     GENERATE_INFOPLIST_FILE: NO
 targets:
@@ -24,9 +24,15 @@ targets:
       - path: Tabby
         excludes:
           - AppIcon.icon/**
+          - LaunchAgents/**
       - path: Tabby/AppIcon.icon
         type: file
         buildPhase: resources
+      - path: Tabby/LaunchAgents/dev.mano.tabby.agent.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
       - Shared
     dependencies:
       - target: TabbyExtension
