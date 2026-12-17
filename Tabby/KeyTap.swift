@@ -38,7 +38,7 @@ final class KeyTap {
     /// Holding Shift-Command-C copies once, until it's released.
     private var copyLinkDown = false
     private var modifierPoll: DispatchSourceTimer?
-    private var repeatTimer: Timer?
+    private var repeatTask: Task<Void, Never>?
     /// The held key the timer repeats.
     private var repeatingKey: ID?
 
@@ -224,20 +224,21 @@ final class KeyTap {
 
     /// Hot keys don't auto-repeat, so holding Tab or an arrow is emulated at the user's key repeat
     /// rate. The last key pressed is the one that repeats.
-    private func startRepeat(_ key: ID, action: @escaping @Sendable () -> Action) {
+    private func startRepeat(_ key: ID, action: @escaping () -> Action) {
         stopRepeat()
         repeatingKey = key
-        let interval = max(NSEvent.keyRepeatInterval, 0.03)
-        repeatTimer = Timer.scheduledTimer(withTimeInterval: NSEvent.keyRepeatDelay, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.inSession else { return }
-                self.onAction(action())
-                self.repeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let self, self.inSession else { return }
-                        self.onAction(action())
-                    }
-                }
+        let delay = Duration.seconds(NSEvent.keyRepeatDelay)
+        let interval = Duration.seconds(max(NSEvent.keyRepeatInterval, 0.03))
+        repeatTask = Task { [weak self] in
+            let clock = ContinuousClock()
+            var due = clock.now + delay
+            while true {
+                // Like a repeating timer: each step is due an interval after the last was, and
+                // steps missed while the main thread was busy are skipped, not caught up.
+                do { try await Task.sleep(until: due, tolerance: .zero, clock: clock) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                if self.inSession { self.onAction(action()) }
+                repeat { due += interval } while due <= clock.now
             }
         }
     }
@@ -245,8 +246,8 @@ final class KeyTap {
     /// Stops repeating; with a key, only if that key is the one repeating.
     private func stopRepeat(_ key: ID? = nil) {
         if let key, key != repeatingKey { return }
-        repeatTimer?.invalidate()
-        repeatTimer = nil
+        repeatTask?.cancel()
+        repeatTask = nil
         repeatingKey = nil
     }
 }

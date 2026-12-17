@@ -9,7 +9,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
     private let bridge: SafariBridge
     private let onClose: () -> Void
     private var step = Step.welcome
-    private var refreshTimer: Timer?
+    private var refreshTask: Task<Void, Never>?
     private var automation = SafariBridge.AutomationState.notAsked
 
     private let body = NSStackView()
@@ -42,8 +42,8 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        refreshTimer?.invalidate()
-        refreshTimer = nil
+        refreshTask?.cancel()
+        refreshTask = nil
         onClose()
     }
 
@@ -221,13 +221,16 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
     }
 
     private func startRefreshing() {
-        refreshTimer?.invalidate()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshFromTimer() }
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            while (try? await Task.sleep(for: .seconds(1))) != nil {
+                guard !Task.isCancelled, let self else { return }
+                self.refreshFromSafari()
+            }
         }
     }
 
-    private func refreshFromTimer() {
+    private func refreshFromSafari() {
         bridge.refreshExtensionState()
         bridge.automationState(ask: false) { [weak self] state in
             self?.automation = state
