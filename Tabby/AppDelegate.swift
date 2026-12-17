@@ -38,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Tabby has no windows but must keep listening for Control-Tab.
         ProcessInfo.processInfo.disableAutomaticTermination("tabby listens for Control-Tab")
+        // Mission Control's arrow keys, if a switch was cut short last time.
+        SystemShortcuts.resume()
 
         controller.keys = keys
         // Turning profile shortcuts off brings back any window they hid.
@@ -65,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// No Safari window stays hidden after tabby quits.
     func applicationWillTerminate(_ notification: Notification) {
         profiles.restoreHiddenWindows()
+        SystemShortcuts.resume()
     }
 
     /// Opening Tabby again while it runs (from Finder or Spotlight) brings up the setup guide.

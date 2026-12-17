@@ -35,11 +35,19 @@ final class SafariBridge {
         }
     }
 
-    func refreshExtensionState() {
+    func refreshExtensionState(retries: Int = 3) {
         SFSafariExtensionManager.getStateOfSafariExtension(withIdentifier: Shared.extensionBundleID) { state, error in
             DispatchQueue.main.async {
-                let enabled = state?.isEnabled ?? false
-                if let error { log.error("extension state: \(error.localizedDescription, privacy: .public)") }
+                // An error isn't an answer (Safari reloading the extension after an update gives one
+                // for a moment): keep what was known and ask again shortly.
+                guard let state else {
+                    log.error("extension state: \(error?.localizedDescription ?? "none", privacy: .public)")
+                    if retries > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.refreshExtensionState(retries: retries - 1) }
+                    }
+                    return
+                }
+                let enabled = state.isEnabled
                 guard enabled != self.extensionEnabled else { return }
                 self.extensionEnabled = enabled
                 self.onExtensionStateChange?()
@@ -122,6 +130,32 @@ final class SafariBridge {
             DispatchQueue.main.async {
                 if switched { self.logSwitch(since: start) } else { self.activateWithExtension(tab: tab, profile: profile) }
             }
+        }
+    }
+
+    /// Closes `tab` in Safari's front window: one Apple Event that closes it only if it's still
+    /// at its place with its page, or the extension by tab id otherwise.
+    func close(tab: TabInfo, profile: String) {
+        guard tab.index >= 0, !tab.url.isEmpty, automationAllowed != false else {
+            return closeWithExtension(tab: tab, profile: profile)
+        }
+        switchQueue.async {
+            let window = Self.frontWindow
+            let match = Self.tab(where: [("pidx", NSAppleEventDescriptor(int32: Int32(tab.index + 1))),
+                                         ("pURL", NSAppleEventDescriptor(string: tab.url))], in: window)
+            let close = Self.event("core", "clos")
+            close.setParam(match, forKeyword: keyDirectObject)
+            let closed = self.perform(close)
+            if !closed { DispatchQueue.main.async { self.closeWithExtension(tab: tab, profile: profile) } }
+        }
+    }
+
+    private func closeWithExtension(tab: TabInfo, profile: String) {
+        SFSafariApplication.dispatchMessage(
+            withName: "close", toExtensionWithIdentifier: Shared.extensionBundleID,
+            userInfo: ["tabId": tab.id, "profile": profile]
+        ) { error in
+            if let error { log.error("dispatch close failed: \(error.localizedDescription, privacy: .public)") }
         }
     }
 

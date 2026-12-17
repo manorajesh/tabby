@@ -175,6 +175,18 @@ final class TabStore {
         return Context(profile: best.state.profile, windowId: best.window.id, tabs: best.window.tabs)
     }
 
+    /// Optimistically drops a tab closed from the switcher, until the extension's update arrives.
+    func markClosed(profile: String, windowId: Int, tabID: Int) {
+        guard var state = profiles[profile],
+              let w = state.windows.firstIndex(where: { $0.id == windowId }),
+              let t = state.windows[w].tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        let index = state.windows[w].tabs.remove(at: t).index
+        for i in state.windows[w].tabs.indices where state.windows[w].tabs[i].index > index {
+            state.windows[w].tabs[i].index -= 1
+        }
+        profiles[profile] = state
+    }
+
     /// Optimistically moves a tab to the front so a quick second Control-Tab goes back again,
     /// even before the extension's update arrives.
     func markActivated(profile: String, windowId: Int, tabID: Int) {
