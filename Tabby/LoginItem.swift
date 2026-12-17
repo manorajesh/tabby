@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import ServiceManagement
 
 /// Launch at Login, as a launch agent rather than a plain login item: launchd starts tabby at
@@ -37,6 +37,21 @@ enum LoginItem {
     static func handOffToAgent() -> Bool {
         guard isEnabled, !isAgent else { return false }
         return kickstart()
+    }
+
+    /// This is the agent's copy, but another copy is running: one that's handing over and about to
+    /// exit, or one opened while Launch at Login was off, which then turned it on. Waits a moment
+    /// for a hand-over; true if the other copy stays, and this one should step aside.
+    static func anotherCopyStays() -> Bool {
+        guard isAgent else { return false }
+        var others = NSRunningApplication.runningApplications(withBundleIdentifier: Shared.appBundleID)
+            .map(\.processIdentifier).filter { $0 != getpid() }
+        let deadline = Date().addingTimeInterval(2)
+        while !others.isEmpty, Date() < deadline {
+            usleep(50_000)
+            others = others.filter { kill($0, 0) == 0 }
+        }
+        return !others.isEmpty
     }
 
     @discardableResult

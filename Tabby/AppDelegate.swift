@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // other way hands over to it, so the running copy is always the one launchd watches.
         LoginItem.migrate()
         registerLoginItemOnFirstLaunch()
-        if LoginItem.handOffToAgent() { exit(0) }
+        if LoginItem.handOffToAgent() || LoginItem.anotherCopyStays() { exit(0) }
 
         let delegate = AppDelegate()
         app.delegate = delegate
