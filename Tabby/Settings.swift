@@ -31,23 +31,12 @@ enum Settings {
         }
     }
 
-    /// The switcher materializes and dissolves; off, it appears and goes instantly. On by default.
-    static var animateSwitcher: Bool {
-        get { UserDefaults.standard.object(forKey: "animateSwitcher") as? Bool ?? true }
+    /// How the switcher appears and goes. While the options are being compared; one stays.
+    static var switcherAnimation: SwitcherAnimation {
+        get { UserDefaults.standard.string(forKey: "switcherAnimation").flatMap(SwitcherAnimation.init) ?? .materialize }
         set {
-            guard newValue != animateSwitcher else { return }
-            UserDefaults.standard.set(newValue, forKey: "animateSwitcher")
-            NotificationCenter.default.post(name: changed, object: nil)
-        }
-    }
-
-    /// While comparing the two animations: on, SwiftUI's own materialize on its public glass (the
-    /// copied-link pill's look); off, a recreation of it on the switcher's usual glass.
-    static var realMaterialize: Bool {
-        get { UserDefaults.standard.object(forKey: "realMaterialize") as? Bool ?? true }
-        set {
-            guard newValue != realMaterialize else { return }
-            UserDefaults.standard.set(newValue, forKey: "realMaterialize")
+            guard newValue != switcherAnimation else { return }
+            UserDefaults.standard.set(newValue.rawValue, forKey: "switcherAnimation")
             NotificationCenter.default.post(name: changed, object: nil)
         }
     }
@@ -85,6 +74,21 @@ enum Settings {
             guard v != overlayScale else { return }
             UserDefaults.standard.set(v, forKey: "overlayScale")
             NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+}
+
+enum SwitcherAnimation: String, CaseIterable {
+    case none, fade, zoom, pop, scale, materialize
+
+    var title: String {
+        switch self {
+        case .none: "None"
+        case .fade: "Fade"
+        case .zoom: "Zoom"
+        case .pop: "Pop"
+        case .scale: "Scale & Fade"
+        case .materialize: "Materialize"
         }
     }
 }

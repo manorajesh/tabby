@@ -321,20 +321,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 if old != Settings.overlayScale { self?.refreshPreview() }
             })
         size.slider.onTracking = { [weak self] in self?.previewSize($0) }
+        let animations = NSMenuItem(title: "Switcher Animation", action: nil, keyEquivalent: "")
+        animations.submenu = makeAnimationsMenu()
         let profiles = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
         profiles.submenu = makeProfilesMenu()
         return [
             viewItem(history),
             viewItem(size),
-            viewItem(SwitchRow(title: "Animate Switcher", isOn: Settings.animateSwitcher) { on in
-                Settings.animateSwitcher = on
-                return on
-            }),
-            // For comparing the two animations; goes once one is chosen.
-            viewItem(SwitchRow(title: "Real Materialize (Pill Glass)", isOn: Settings.realMaterialize) { on in
-                Settings.realMaterialize = on
-                return on
-            }),
+            animations,
             profiles,
             viewItem(SwitchRow(title: "Copy Link with ⇧⌘C", isOn: Settings.copyLinkShortcut) { on in
                 Settings.copyLinkShortcut = on
@@ -357,6 +351,24 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     /// The shortcuts switch, then the profiles in shortcut order, dragged to reorder.
+    /// One switch per animation, only one on at a time; turning the current one off means none.
+    private func makeAnimationsMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        var rows: [SwitcherAnimation: SwitchRow] = [:]
+        for animation in SwitcherAnimation.allCases {
+            let row = SwitchRow(title: animation.title, isOn: Settings.switcherAnimation == animation) { on in
+                Settings.switcherAnimation = on ? animation : .none
+                for (other, row) in rows where other != animation { row.isOn = other == Settings.switcherAnimation }
+                return Settings.switcherAnimation == animation
+            }
+            rows[animation] = row
+            menu.addItem(viewItem(row))
+            if animation == .none { menu.addItem(.separator()) }
+        }
+        return menu
+    }
+
     private func makeProfilesMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -721,6 +733,11 @@ final class SwitchRow: NSView {
 
     @objc private func flipped() {
         toggle.state = onChange(toggle.state == .on) ? .on : .off
+    }
+
+    var isOn: Bool {
+        get { toggle.state == .on }
+        set { toggle.state = newValue ? .on : .off }
     }
 }
 

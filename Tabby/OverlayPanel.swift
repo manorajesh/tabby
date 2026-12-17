@@ -83,18 +83,19 @@ final class OverlayPanel: NSPanel {
     private let host: NSHostingView<SwitcherView>
     private let pointer = PointerView()
     private(set) var isShown = false
-    /// Dissolving after `hide()`: the panel is still on screen.
+    /// Animating away after `hide()`, with the panel still on screen.
     private(set) var isAnimating = false
+    /// The animation of the current showing (fixed until the panel has gone).
+    private var animation = SwitcherAnimation.none
     private var generation = 0
     /// The settings preview appears and goes instantly, and lets clicks through.
     private var isPreview = false
 
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    private var style: SwitcherStyle {
-        guard Settings.animateSwitcher, !isPreview, !reduceMotion else { return .instant }
-        return Settings.realMaterialize ? .real : .recreated
+    private var chosenAnimation: SwitcherAnimation {
+        isPreview || reduceMotion ? .none : Settings.switcherAnimation
     }
-    /// The springs SwiftUI's materialize was measured with (`Materialize` uses the same).
+    /// Materialize's springs: quick in, quicker out.
     private static let appear = Animation.snappy(duration: 0.17)
     private static let disappear = Animation.smooth(duration: 0.13)
 
@@ -180,15 +181,22 @@ final class OverlayPanel: NSPanel {
         model.lightness = lightness(of: store?.thumbnail(profile: profile, tabID: tabs[0].id))
         model.selected = max(0, min(selected, count - 1))
 
-        // Shown again while dissolving: it materializes back from where it is.
+        // Shown again while animating away: it comes back from where it is.
         let appearing = !isShown || isAnimating
         let returning = isAnimating
         generation += 1
         isAnimating = false
-        let style = returning ? model.style : self.style
-        if !returning {
-            model.style = style
-            model.shown = style == .instant
+        if !isShown && !returning {
+            animation = chosenAnimation
+            model.style = animation == .materialize ? .real : .instant
+            model.shown = animation != .materialize
+        }
+        // AppKit's own window animations play on orderFront and orderOut.
+        animationBehavior = switch animation {
+        case .fade: .utilityWindow
+        case .zoom: .documentWindow
+        case .pop: .alertPanel
+        default: .none
         }
 
         setFrame(NSRect(x: origin.x - margin, y: origin.y - margin,
@@ -200,15 +208,49 @@ final class OverlayPanel: NSPanel {
         isShown = true
         ignoresMouseEvents = isPreview
         guard appearing else { return }
-        switch style {
-        case .instant:
-            if let glass = model.glassView { Materialize.reset(glass: glass, fading: []) }
-        case .real:
-            withAnimation(Self.appear) { model.shown = true }
-        case .recreated:
-            withAnimation(Self.appear) { model.shown = true }
-            if let glass = model.glassView { Materialize.run(glass: glass, fading: [], appearing: true) }
+        switch animation {
+        case .materialize: withAnimation(Self.appear) { model.shown = true }
+        case .scale: scale(appearing: true)
+        default: break
         }
+    }
+
+    /// Scale & Fade: the whole switcher grows from 92% as it fades in, and shrinks a little as it
+    /// fades out. Core Animation springs, run by the render server. Interrupted, it carries on from
+    /// where it is.
+    private func scale(appearing: Bool, completion: (() -> Void)? = nil) {
+        guard let layer = host.layer else { completion?(); return }
+        let b = layer.bounds
+        func transform(_ s: CGFloat) -> CATransform3D {
+            var t = CATransform3DMakeTranslation(b.midX, b.midY, 0)
+            t = CATransform3DScale(t, s, s, 1)
+            return CATransform3DTranslate(t, -b.midX, -b.midY, 0)
+        }
+        let running = layer.animation(forKey: "scale.opacity") != nil
+        let fromOpacity = running ? layer.presentation()?.opacity ?? 1 : (appearing ? 0 : 1)
+        let fromTransform = running ? layer.presentation()?.transform ?? CATransform3DIdentity
+            : (appearing ? transform(0.92) : CATransform3DIdentity)
+        let spring = appearing ? CASpringAnimation(perceptualDuration: 0.24, bounce: 0.12)
+            : CASpringAnimation(perceptualDuration: 0.16, bounce: 0)
+        func animation(_ keyPath: String, from: Any, to: Any) -> CAAnimation {
+            let a = spring.copy() as! CASpringAnimation
+            a.keyPath = keyPath
+            a.fromValue = from
+            a.toValue = to
+            a.duration = a.settlingDuration
+            a.fillMode = .forwards
+            a.isRemovedOnCompletion = false
+            return a
+        }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock(completion)
+        layer.add(animation("opacity", from: fromOpacity, to: appearing ? 1 : 0), forKey: "scale.opacity")
+        layer.add(animation("transform", from: NSValue(caTransform3D: fromTransform),
+                            to: NSValue(caTransform3D: appearing ? CATransform3DIdentity : transform(0.96))),
+                  forKey: "scale.transform")
+        CATransaction.commit()
+        // Hand it to the render server now, before tabby blocks on Safari.
+        CATransaction.flush()
     }
 
     private let examples = [("Start Page", "safari"), ("Maps", "map"), ("News", "newspaper"),
@@ -252,8 +294,23 @@ final class OverlayPanel: NSPanel {
     func hide() {
         guard isShown else { return }
         isShown = false
-        let style = model.style
-        guard style != .instant else { finishHiding(); return }
+        switch animation {
+        case .none:
+            finishHiding()
+            return
+        case .fade, .zoom, .pop:
+            // AppKit animates the window out; clear the cards once it has gone.
+            orderOut(nil)
+            generation += 1
+            let current = generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, self.generation == current, !self.isShown else { return }
+                self.model.cards = []
+            }
+            return
+        case .scale, .materialize:
+            break
+        }
         isAnimating = true
         // Clicks go to Safari while the switcher dissolves.
         ignoresMouseEvents = true
@@ -263,9 +320,8 @@ final class OverlayPanel: NSPanel {
             guard let self, self.generation == current else { return }
             self.finishHiding()
         }
-        if style == .recreated, let glass = model.glassView {
-            withAnimation(Self.disappear) { model.shown = false }
-            Materialize.run(glass: glass, fading: [], appearing: false, completion: done)
+        if animation == .scale {
+            scale(appearing: false, completion: done)
         } else {
             withAnimation(Self.disappear) { model.shown = false } completion: { done() }
         }
@@ -274,7 +330,8 @@ final class OverlayPanel: NSPanel {
     private func finishHiding() {
         isAnimating = false
         orderOut(nil)
-        if let glass = model.glassView { Materialize.reset(glass: glass, fading: []) }
+        host.layer?.removeAnimation(forKey: "scale.opacity")
+        host.layer?.removeAnimation(forKey: "scale.transform")
         // Don't keep thumbnails alive after the store has dropped them.
         model.cards = []
     }
@@ -339,20 +396,16 @@ struct SwitcherCard: Equatable {
 }
 
 enum SwitcherStyle {
-    /// Appears and goes at once.
+    /// The switcher's usual glass; the panel appears and goes as a whole.
     case instant
     /// SwiftUI's materialize, on its public glass.
     case real
-    /// `Materialize`'s recreation, on the switcher's usual glass.
-    case recreated
 }
 
 @Observable final class SwitcherModel {
     var style = SwitcherStyle.instant
     /// Whether the switcher is (becoming) visible; animated, it materializes and dissolves.
     var shown = true
-    /// The usual glass, for `Materialize` to animate.
-    @ObservationIgnored weak var glassView: NSGlassEffectView?
     var layout = SwitcherLayout()
     var cards: [SwitcherCard] = []
     var selected = 0
@@ -384,11 +437,9 @@ struct SwitcherView: View {
                     .frame(width: layout.size.width, height: layout.size.height)
                 }
             } else {
-                // The content fades with the glass's recreated materialize (`Materialize`).
                 cards
-                    .opacity(model.shown ? 1 : 0)
                     .background {
-                        SwitcherGlass(model: model, radius: m.outerRadius, tint: Glass.mix(0.5, 0.16, t)).clipShape(shape)
+                        SwitcherGlass(radius: m.outerRadius, tint: Glass.mix(0.5, 0.16, t)).clipShape(shape)
                     }
             }
         }
@@ -501,14 +552,12 @@ struct CardView: View, Equatable {
 
 /// The panel's glass: the macOS app switcher's material, with a tint that adapts to the page.
 struct SwitcherGlass: NSViewRepresentable {
-    let model: SwitcherModel
     let radius: CGFloat
     let tint: CGFloat
 
     func makeNSView(context: Context) -> NSGlassEffectView {
         let view = NSGlassEffectView()
         Glass.useSwitcherMaterial(view, subdued: true)
-        model.glassView = view
         return view
     }
 
