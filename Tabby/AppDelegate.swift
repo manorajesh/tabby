@@ -75,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// No Safari window stays hidden after tabby quits.
     func applicationWillTerminate(_ notification: Notification) {
-        profiles.restoreHiddenWindows()
+        profiles.restoreHiddenWindowsBeforeQuitting()
         SystemShortcuts.resume()
     }
 
@@ -127,15 +127,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = bridge.focusedWindow()
         let context = store.context(windowTitle: window?.title)
         let tab = context?.tabs.first
-        guard let url = bridge.currentURL() ?? tab?.url, !url.isEmpty,
-              !url.hasPrefix("safari-resource:"), !url.hasPrefix("favorites:") else {
+        Task.immediate {
+            let page = await bridge.currentPage(title: asMarkdown)
+            copyLink(asMarkdown: asMarkdown, url: page.url ?? tab?.url, title: page.title ?? tab?.title, over: window?.frame)
+        }
+    }
+
+    private func copyLink(asMarkdown: Bool, url: String?, title: String?, over frame: NSRect?) {
+        guard let url, !url.isEmpty, !url.hasPrefix("safari-resource:"), !url.hasPrefix("favorites:") else {
             NSSound.beep()
             return
         }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         if asMarkdown {
-            let title = bridge.currentTitle() ?? tab?.title ?? ""
+            let title = title ?? ""
             pasteboard.setString(MarkdownLink.make(title: title, url: url), forType: .string)
         } else {
             pasteboard.declareTypes([.string, .URL], owner: nil)
@@ -144,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if toast == nil { toast = CopyToast() }
-        toast?.show(over: window?.frame, text: asMarkdown ? CopyToast.markdownText : CopyToast.text)
+        toast?.show(over: frame, text: asMarkdown ? CopyToast.markdownText : CopyToast.text)
     }
 
     // MARK: Login item

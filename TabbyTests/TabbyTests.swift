@@ -55,8 +55,8 @@ import Testing
 
 /// Profile names come from Safari's window titles, "name — page".
 @MainActor struct ProfileTitleTests {
-    private func window(title: String, tab: String) -> ProfileSwitcher.SafariWindow {
-        ProfileSwitcher.SafariWindow(id: 1, title: title, bounds: .zero, visible: true, url: "", tabTitle: tab)
+    private func window(title: String, tab: String) -> SafariWindow {
+        SafariWindow(id: 1, title: title, bounds: .zero, visible: true, url: "", tabTitle: tab)
     }
 
     @Test func profileNameFromTitle() {
@@ -75,11 +75,11 @@ import Testing
         // A list, {left, top, right, bottom}, as Safari's bounds coerce to.
         let list = NSAppleEventDescriptor.list()
         for (i, v) in [10, 20, 810, 620].enumerated() { list.insert(NSAppleEventDescriptor(int32: Int32(v)), at: i + 1) }
-        #expect(ProfileSwitcher.rect(list) == CGRect(x: 10, y: 20, width: 800, height: 600))
+        #expect(SafariEvents.rect(list) == CGRect(x: 10, y: 20, width: 800, height: 600))
         // A QuickDraw rectangle, (top, left, bottom, right).
         var edges: [Int16] = [20, 10, 620, 810]
         let qd = try #require(NSAppleEventDescriptor(descriptorType: typeQDRectangle, bytes: &edges, length: 8))
-        #expect(ProfileSwitcher.rect(qd) == CGRect(x: 10, y: 20, width: 800, height: 600))
+        #expect(SafariEvents.rect(qd) == CGRect(x: 10, y: 20, width: 800, height: 600))
     }
 }
 
@@ -120,17 +120,17 @@ import Testing
 /// Raw Apple Events are built by hand; the four-character codes must come out right.
 @MainActor struct AppleEventTests {
     @Test func fourCharCodes() {
-        #expect(SafariBridge.code("core") == 0x636F_7265)
-        #expect(SafariBridge.code("ID  ") == 0x4944_2020)
+        #expect(SafariEvents.code("core") == 0x636F_7265)
+        #expect(SafariEvents.code("ID  ") == 0x4944_2020)
     }
 
     @Test func propertySpecifier() {
-        let window = SafariBridge.specifier("cwin", form: "indx", data: NSAppleEventDescriptor(int32: 1), in: .null())
-        let url = SafariBridge.property("pURL", of: window)
+        let window = SafariEvents.specifier("cwin", form: "indx", data: NSAppleEventDescriptor(int32: 1), in: .null())
+        let url = SafariEvents.property("pURL", of: window)
         #expect(url.descriptorType == typeObjectSpecifier)
-        #expect(url.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == SafariBridge.code("pURL"))
+        #expect(url.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == SafariEvents.code("pURL"))
         #expect(url.forKeyword(AEKeyword(keyAEContainer))?.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue
-                == SafariBridge.code("cwin"))
+                == SafariEvents.code("cwin"))
     }
 }
 

@@ -74,12 +74,28 @@ final class ProfileSwitcher {
 
     // MARK: Switching
 
+    /// The switch in progress: switches run one after another, never interleaved.
+    private var running: Task<Void, Never>?
+
+    private func run(_ operation: @escaping () async -> Void) {
+        let previous = running
+        running = Task {
+            await previous?.value
+            await operation()
+        }
+    }
+
     func switchTo(number: Int) {
         let start = DispatchTime.now()
         let list = profiles
         guard number >= 1, number <= list.count else { NSSound.beep(); return }
         let target = list[number - 1]
-        let windows = safariWindows()
+        run { await self.switchTo(target, start: start) }
+    }
+
+    private func switchTo(_ target: Profile, start: DispatchTime) async {
+        let events = bridge.events
+        let windows = await events.windows()
         let listed = DispatchTime.now()
         learnNames(windows)
         guard let front = windows.first(where: { $0.visible }) else { log.error("no visible Safari window"); return }
@@ -90,16 +106,14 @@ final class ProfileSwitcher {
 
         if let window = pickWindow(for: target.id, in: windows, excluding: front.id), front.bounds.width > 100 {
             // Show the target in place before hiding the current window, so nothing flashes.
-            if window.bounds != front.bounds { setBounds(window.id, front.bounds) }
-            setVisible(window.id, true)
-            setIndex(window.id, 1)
-            hide(front, profile: current)
+            await events.swap(in: window, for: front)
+            hid(front, profile: current)
             hiddenWindows.remove(window.id)
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             let listMs = Double(listed.uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             log.info("profile switch to \(target.id, privacy: .public) in \(ms, privacy: .public)ms (listing windows \(listMs, privacy: .public)ms)")
         } else {
-            createWindow(for: target.id, like: front, currentProfile: current)
+            await createWindow(for: target.id, like: front, currentProfile: current)
         }
     }
 
@@ -111,15 +125,15 @@ final class ProfileSwitcher {
         return mine.first(where: { !$0.visible }) ?? mine.first
     }
 
-    private func hide(_ window: SafariWindow, profile: String?) {
-        setVisible(window.id, false)
+    /// Records a window just hidden.
+    private func hid(_ window: SafariWindow, profile: String?) {
         hiddenWindows.insert(window.id)
         if let profile { lastWindow[profile] = window.id }
     }
 
     /// Asks the target profile's extension to open a window where the current one is, then hides
     /// the current window once the new one is in front.
-    private func createWindow(for profileID: String, like front: SafariWindow, currentProfile: String?) {
+    private func createWindow(for profileID: String, like front: SafariWindow, currentProfile: String?) async {
         let b = front.bounds
         guard b.width > 100, b.height > 100 else { log.error("bad front window bounds \(b.debugDescription, privacy: .public)"); return }
         SFSafariApplication.dispatchMessage(
@@ -129,50 +143,44 @@ final class ProfileSwitcher {
         ) { @Sendable error in
             if let error { log.error("dispatch newWindow failed: \(error.localizedDescription, privacy: .public)") }
         }
-        let known = Set(windowIDs())
-        let tries = Counter()
-        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
-            let done = MainActor.assumeIsolated {
-                guard let self else { return true }
-                return self.poll(tries: tries, known: known, profileID: profileID, like: front, bounds: b,
-                                 currentProfile: currentProfile)
-            }
-            if done { timer.invalidate() }
+        let events = bridge.events
+        let known = Set(await events.windowIDs())
+        // Every 50ms for about 3 seconds: one round trip per check, the full listing only once a
+        // new window shows up.
+        for _ in 0...60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let new = await events.newWindow(besides: known) else { continue }
+            windowProfile[new.id] = profileID
+            if let name = new.profileName, names[profileID] != name { names[profileID] = name }
+            await events.adopt(new, bounds: b, hiding: front.id)
+            hid(front, profile: currentProfile)
+            return
         }
+        log.error("no new window for profile \(profileID, privacy: .public)")
     }
 
-    private final class Counter { var value = 0 }
-
-    /// One check for the window the extension is opening; true once there's nothing left to wait for.
-    private func poll(tries: Counter, known: Set<Int>, profileID: String, like front: SafariWindow,
-                      bounds b: CGRect, currentProfile: String?) -> Bool {
-        tries.value += 1
-        // One round trip per check; the full listing only once a new window shows up.
-        if self.windowIDs().contains(where: { !known.contains($0) }),
-           let new = self.safariWindows().first(where: { $0.visible && !known.contains($0.id) }) {
-            self.windowProfile[new.id] = profileID
-            if let name = new.profileName, self.names[profileID] != name { self.names[profileID] = name }
-            if new.bounds != b { self.setBounds(new.id, b) }
-            self.setIndex(new.id, 1)
-            self.hide(front, profile: currentProfile)
-            return true
-        } else if tries.value > 60 {
-            log.error("no new window for profile \(profileID, privacy: .public)")
-            return true
-        }
-        return false
-    }
-
-    /// Shows every window tabby hid; used when tabby quits, or profile shortcuts are turned off,
-    /// so no window stays hidden.
+    /// Shows every window tabby hid, when profile shortcuts are turned off, so no window stays
+    /// hidden. Not held up by the menu the setting is in.
     func restoreHiddenWindows() {
-        guard !hiddenWindows.isEmpty else { return }
-        let windows = safariWindows()
-        let existing = Set(windows.map(\.id))
-        let front = windows.first(where: \.visible)
-        for id in hiddenWindows where existing.contains(id) { setVisible(id, true) }
-        if let front { setIndex(front.id, 1) }  // shown windows come forward; keep the user's in front
+        let hidden = hiddenWindows
+        guard !hidden.isEmpty else { return }
         hiddenWindows = []
+        let events = bridge.events
+        Task.detached { await events.show(hidden) }
+    }
+
+    /// The same as tabby quits: waits for Safari (at most a few seconds), since tabby is about to exit.
+    func restoreHiddenWindowsBeforeQuitting() {
+        let hidden = hiddenWindows
+        guard !hidden.isEmpty else { return }
+        hiddenWindows = []
+        let events = bridge.events
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            await events.show(hidden)
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 5)
     }
 
     // MARK: Which profile a window belongs to
@@ -204,100 +212,4 @@ final class ProfileSwitcher {
         }
         return matches.count == 1 ? matches.first?.key : nil
     }
-
-    // MARK: Safari windows over raw Apple Events
-
-    struct SafariWindow {
-        let id: Int
-        let title: String
-        let bounds: CGRect   // top-left origin, as Safari reports it
-        let visible: Bool
-        let url: String
-        let tabTitle: String
-
-        /// "me — Page" -> "me". Safari puts the profile's name first once there's more than one.
-        var profileName: String? {
-            guard !tabTitle.isEmpty, title.hasSuffix(" — " + tabTitle) else { return nil }
-            let name = String(title.dropLast(tabTitle.count + 3))
-            return name.isEmpty ? nil : name
-        }
-
-        var cocoaFrame: NSRect {
-            let h = NSScreen.screens.first?.frame.height ?? 0
-            return NSRect(x: bounds.minX, y: h - bounds.maxY, width: bounds.width, height: bounds.height)
-        }
-    }
-
-    private static let allWindows = SafariBridge.specifier(
-        "cwin", form: "indx", data: NSAppleEventDescriptor(descriptorType: typeAbsoluteOrdinal, bytes: [kAEAll],
-                                                           length: MemoryLayout<OSType>.size)!, in: .null())
-
-    private func every(_ property: String, of object: NSAppleEventDescriptor = allWindows) -> [NSAppleEventDescriptor] {
-        guard let list = bridge.send(SafariBridge.get(SafariBridge.property(property, of: object))) else { return [] }
-        return (0..<list.numberOfItems).compactMap { list.atIndex($0 + 1) }
-    }
-
-    /// Every window's id, front to back, in one round trip.
-    private func windowIDs() -> [Int] { every("ID  ").map { Int($0.int32Value) } }
-
-    /// Front to back. Six round trips, whatever the number of windows.
-    func safariWindows() -> [SafariWindow] {
-        let ids = every("ID  "), titles = every("pnam"), bounds = every("pbnd"), visible = every("pvis")
-        let currentTabs = SafariBridge.property("cTab", of: Self.allWindows)
-        let urls = every("pURL", of: currentTabs), tabTitles = every("pnam", of: currentTabs)
-        guard ids.count == titles.count, ids.count == bounds.count, ids.count == visible.count else {
-            log.error("safari windows: \(ids.count) ids, \(titles.count) titles, \(bounds.count) bounds, \(visible.count) visible")
-            return []
-        }
-        return ids.indices.map { i in
-            SafariWindow(id: Int(ids[i].int32Value), title: titles[i].stringValue ?? "",
-                         bounds: Self.rect(bounds[i]), visible: visible[i].booleanValue,
-                         url: i < urls.count ? urls[i].stringValue ?? "" : "",
-                         tabTitle: i < tabTitles.count ? tabTitles[i].stringValue ?? "" : "")
-        }
-    }
-
-    /// Safari reports bounds as a rectangle descriptor (top, left, bottom, right), or as a list
-    /// {left, top, right, bottom} when coerced.
-    static func rect(_ d: NSAppleEventDescriptor) -> CGRect {
-        func fromEdges(top: Int, left: Int, bottom: Int, right: Int) -> CGRect {
-            CGRect(x: left, y: top, width: right - left, height: bottom - top)
-        }
-        let data = d.data
-        switch d.descriptorType {
-        case typeQDRectangle where data.count == 8:
-            let v = (0..<4).map { i in Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 2, as: Int16.self) }) }
-            return fromEdges(top: v[0], left: v[1], bottom: v[2], right: v[3])
-        case typeLongRectangle where data.count == 16:
-            let v = (0..<4).map { i in Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 4, as: Int32.self) }) }
-            return fromEdges(top: v[0], left: v[1], bottom: v[2], right: v[3])
-        default:
-            let list = d.descriptorType == typeAEList ? d : (d.coerce(toDescriptorType: typeAEList) ?? d)
-            guard list.numberOfItems == 4 else {
-                log.error("bounds descriptor \(d.descriptorType, privacy: .public) \(data.count) bytes")
-                return .zero
-            }
-            let v = (1...4).map { Int(list.atIndex($0)?.int32Value ?? 0) }
-            return fromEdges(top: v[1], left: v[0], bottom: v[3], right: v[2])
-        }
-    }
-
-    private static func window(_ id: Int) -> NSAppleEventDescriptor {
-        SafariBridge.specifier("cwin", form: "ID  ", data: NSAppleEventDescriptor(int32: Int32(id)), in: .null())
-    }
-
-    private func set(_ property: String, of id: Int, to value: NSAppleEventDescriptor) {
-        _ = bridge.send(SafariBridge.set(SafariBridge.property(property, of: Self.window(id)), to: value))
-    }
-
-    private func setBounds(_ id: Int, _ r: CGRect) {
-        let list = NSAppleEventDescriptor.list()
-        for (i, v) in [r.minX, r.minY, r.maxX, r.maxY].enumerated() {
-            list.insert(NSAppleEventDescriptor(int32: Int32(v)), at: i + 1)
-        }
-        set("pbnd", of: id, to: list)
-    }
-
-    private func setVisible(_ id: Int, _ visible: Bool) { set("pvis", of: id, to: NSAppleEventDescriptor(boolean: visible)) }
-    private func setIndex(_ id: Int, _ index: Int) { set("pidx", of: id, to: NSAppleEventDescriptor(int32: Int32(index))) }
 }
