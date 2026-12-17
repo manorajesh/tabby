@@ -175,6 +175,11 @@ final class TabStore {
         return Context(profile: best.state.profile, windowId: best.window.id, tabs: best.window.tabs)
     }
 
+    /// The tabs the extension last reported for one window, most recent first.
+    func tabs(profile: String, windowId: Int) -> [TabInfo]? {
+        profiles[profile]?.windows.first(where: { $0.id == windowId })?.tabs
+    }
+
     /// Optimistically drops a tab closed from the switcher, until the extension's update arrives.
     func markClosed(profile: String, windowId: Int, tabID: Int) {
         guard var state = profiles[profile],

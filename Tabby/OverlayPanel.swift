@@ -400,16 +400,18 @@ struct SwitcherCard: Equatable {
     var title: String
     var thumbnail: CGImage?
     var favicon: NSImage?
+    var audible = false
 
     init(tab: TabInfo, thumbnail: CGImage?, favicon: NSImage?) {
         let label = tab.title.isEmpty ? (URL(string: tab.url)?.host() ?? tab.url) : tab.title
         title = label.isEmpty || label == "about:blank" ? "New Tab" : label
         self.thumbnail = thumbnail
         self.favicon = favicon
+        audible = tab.audible ?? false
     }
 
     static func == (a: Self, b: Self) -> Bool {
-        a.title == b.title && a.thumbnail === b.thumbnail && a.favicon === b.favicon
+        a.title == b.title && a.thumbnail === b.thumbnail && a.favicon === b.favicon && a.audible == b.audible
     }
 }
 
@@ -501,6 +503,13 @@ struct CardView: View, Equatable {
                     .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
                     .padding(.horizontal, 2)   // as an AppKit label insets its text
                     .frame(maxWidth: .infinity, alignment: .leading)
+                // Playing sound: a speaker at the end of the title, as in Safari's tab bar.
+                if card.audible {
+                    Image(systemName: "speaker.wave.2.fill")
+                        .font(.system(size: m.iconSize * 0.85))
+                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                        .accessibilityLabel("Playing audio")
+                }
             }
             .padding(.leading, 2)
             .frame(height: m.titleHeight)

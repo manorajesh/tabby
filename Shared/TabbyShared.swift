@@ -44,6 +44,8 @@ struct TabInfo: Codable, Equatable {
     var index: Int
     /// The tab's favicon in `Shared.iconsDir`, once the extension has fetched it.
     var icon: String?
+    /// Playing sound, as Safari's tab bar shows with a speaker.
+    var audible: Bool? = nil
 }
 
 /// Most-recently-used tabs of one Safari window; `tabs[0]` is the active tab.

@@ -67,7 +67,15 @@ final class SwitchController {
 
     /// Called when state or thumbnails change, to keep a visible overlay current.
     func storeChanged() {
-        guard let s = session, overlay.isShown else { return }
+        guard var s = session, overlay.isShown else { return }
+        // Titles and sound can change while the switcher is up; its tabs and their order stay.
+        if let fresh = store.tabs(profile: s.context.profile, windowId: s.context.windowId) {
+            let byID = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            for i in s.context.tabs.indices {
+                if let tab = byID[s.context.tabs[i].id] { s.context.tabs[i] = tab }
+            }
+            session = s
+        }
         overlay.refresh(tabs: s.context.tabs, profile: s.context.profile, store: store)
     }
 
