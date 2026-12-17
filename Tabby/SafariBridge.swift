@@ -125,6 +125,32 @@ final class SafariBridge {
         }
     }
 
+    /// Closes `tab` in Safari's front window: one Apple Event that closes it only if it's still
+    /// at its place with its page, or the extension by tab id otherwise.
+    func close(tab: TabInfo, profile: String) {
+        guard tab.index >= 0, !tab.url.isEmpty, automationAllowed != false else {
+            return closeWithExtension(tab: tab, profile: profile)
+        }
+        switchQueue.async {
+            let window = Self.frontWindow
+            let match = Self.tab(where: [("pidx", NSAppleEventDescriptor(int32: Int32(tab.index + 1))),
+                                         ("pURL", NSAppleEventDescriptor(string: tab.url))], in: window)
+            let close = Self.event("core", "clos")
+            close.setParam(match, forKeyword: keyDirectObject)
+            let closed = self.perform(close)
+            if !closed { DispatchQueue.main.async { self.closeWithExtension(tab: tab, profile: profile) } }
+        }
+    }
+
+    private func closeWithExtension(tab: TabInfo, profile: String) {
+        SFSafariApplication.dispatchMessage(
+            withName: "close", toExtensionWithIdentifier: Shared.extensionBundleID,
+            userInfo: ["tabId": tab.id, "profile": profile]
+        ) { error in
+            if let error { log.error("dispatch close failed: \(error.localizedDescription, privacy: .public)") }
+        }
+    }
+
     private let switchQueue = DispatchQueue(label: "dev.mano.tabby.switch", qos: .userInteractive)
 
     private func logSwitch(since start: DispatchTime) {

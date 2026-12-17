@@ -4,9 +4,12 @@ import AppKit
 ///
 /// - Control-Tab tapped quickly: switch straight to the previous tab, with no overlay.
 /// - Control held after Tab is released (short grace), or Tab held: show the overlay.
-/// - Tab / Shift-Tab (or arrows), including key repeat: move the selection, wrapping around.
+/// - Tab / Shift-Tab, including key repeat: move the selection, wrapping around.
+/// - Arrow keys: left and right like Shift-Tab and Tab; up and down to the nearest card in the
+///   row above or below.
 /// - Pointer: moving over a card selects it; clicking switches to it.
 /// - Control released or Return: switch to the selection. Esc: cancel.
+/// - W: close the selected tab, as Q quits the selected app in the app switcher.
 final class SwitchController {
     private struct Session {
         var context: TabStore.Context
@@ -54,6 +57,8 @@ final class SwitchController {
         case .begin(let reverse): begin(reverse: reverse)
         case .step(let reverse, let isRepeat): step(reverse: reverse, isRepeat: isRepeat)
         case .tabReleased: scheduleShow(after: releaseGrace)
+        case .move(let direction): move(direction)
+        case .close: closeSelected()
         case .commit: commit()
         case .cancel: cancel()
         case .profile, .copyLink: break
@@ -98,6 +103,41 @@ final class SwitchController {
         } else {
             show()
         }
+    }
+
+    private func move(_ direction: KeyTap.Direction) {
+        guard var s = session else { return }
+        if !overlay.isShown { show() }
+        let n = s.context.tabs.count
+        switch direction {
+        case .left: s.selected = (s.selected - 1 + n) % n
+        case .right: s.selected = (s.selected + 1) % n
+        case .up, .down: s.selected = overlay.cardAbove(s.selected, below: direction == .down) ?? s.selected
+        }
+        session = s
+        overlay.select(s.selected)
+    }
+
+    /// Closes the selected tab and keeps the switcher up with the rest, the selection staying in
+    /// place. With fewer than two tabs left there's nothing to switch to, and it goes.
+    private func closeSelected() {
+        guard var s = session, s.context.tabs.indices.contains(s.selected) else { return }
+        let tab = s.context.tabs.remove(at: s.selected)
+        // Safari's tab positions after it move up by one.
+        for i in s.context.tabs.indices where s.context.tabs[i].index > tab.index { s.context.tabs[i].index -= 1 }
+        store.markClosed(profile: s.context.profile, windowId: s.context.windowId, tabID: tab.id)
+        bridge.close(tab: tab, profile: s.context.profile)
+        guard s.context.tabs.count >= 2 else {
+            keys?.endSession()
+            cancel()
+            return
+        }
+        s.selected = min(s.selected, s.context.tabs.count - 1)
+        session = s
+        pendingShow?.cancel()
+        pendingShow = nil
+        let frame = s.windowFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        overlay.show(tabs: s.context.tabs, profile: s.context.profile, selected: s.selected, over: frame, store: store)
     }
 
     private func scheduleShow(after delay: TimeInterval) {

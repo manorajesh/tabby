@@ -307,6 +307,18 @@ final class OverlayPanel: NSPanel {
         page.map(Glass.lightness) ?? (effectiveAppearance.isDark ? 0 : 1)
     }
 
+    /// The card in the row above `index` (or below it) nearest it across; nil with one row.
+    /// Rows wrap around, top to bottom.
+    func cardAbove(_ index: Int, below: Bool) -> Int? {
+        let layout = model.layout
+        let rows = layout.rowRanges
+        guard rows.count > 1, let row = rows.firstIndex(where: { $0.contains(index) }) else { return nil }
+        let frames = layout.cardFrames
+        let target = rows[(row + (below ? 1 : -1) + rows.count) % rows.count]
+        let x = frames[index].midX
+        return target.min { abs(frames[$0].midX - x) < abs(frames[$1].midX - x) }
+    }
+
     /// Moves the highlight to `index` instantly; no slide.
     func select(_ index: Int) {
         guard !model.cards.isEmpty else { return }

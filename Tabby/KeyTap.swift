@@ -10,6 +10,10 @@ final class KeyTap {
         case begin(reverse: Bool)
         case step(reverse: Bool, isRepeat: Bool)
         case tabReleased
+        /// An arrow key while the switcher is up.
+        case move(Direction)
+        /// Control-W while the switcher is up: close the selected tab.
+        case close
         case commit
         case cancel
         /// Control-1…9: switch to that Safari profile.
@@ -18,10 +22,13 @@ final class KeyTap {
         case copyLink
     }
 
+    enum Direction { case left, right, up, down }
+
     private let onAction: (Action) -> Void
     private var handler: EventHandlerRef?
     private var tabRefs: [EventHotKeyRef] = []
-    private var escapeRef: EventHotKeyRef?
+    /// Escape, Return, arrows and W: registered only while a switch is in progress.
+    private var sessionRefs: [EventHotKeyRef] = []
     private var profileRefs: [EventHotKeyRef] = []
     private var copyLinkRef: EventHotKeyRef?
     /// Holding Shift-Command-C copies once, until it's released.
@@ -35,7 +42,7 @@ final class KeyTap {
 
     private static let signature: OSType = 0x5442_4259 // 'TBBY'
     private enum ID: UInt32 {
-        case tab = 1, shiftTab, escape, copyLink
+        case tab = 1, shiftTab, escape, copyLink, enter, close, left, right, up, down
         case profile1 = 11, profile2, profile3, profile4, profile5, profile6, profile7, profile8, profile9
     }
     private static let digitKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
@@ -141,6 +148,17 @@ final class KeyTap {
             onAction(.cancel)
         case (.escape, false):
             break
+        case (.enter, true):
+            guard inSession else { return }
+            end()
+            onAction(.commit)
+        case (.close, true):
+            guard inSession else { return }
+            onAction(.close)
+        case (.left, true), (.right, true), (.up, true), (.down, true):
+            guard inSession else { return }
+            let direction: Direction = id == .left ? .left : id == .right ? .right : id == .up ? .up : .down
+            onAction(.move(direction))
         case (.copyLink, false):
             copyLinkDown = false
         case (.copyLink, true):
@@ -159,7 +177,12 @@ final class KeyTap {
 
     private func begin() {
         inSession = true
-        escapeRef = register(kVK_Escape, controlKey, .escape)
+        // Control is held throughout, so these are all Control-something.
+        SystemShortcuts.suspendArrows()
+        let keys: [(Int, ID)] = [(kVK_Escape, .escape), (kVK_Return, .enter), (kVK_ANSI_KeypadEnter, .enter),
+                                 (kVK_ANSI_W, .close), (kVK_LeftArrow, .left), (kVK_RightArrow, .right),
+                                 (kVK_UpArrow, .up), (kVK_DownArrow, .down)]
+        sessionRefs = keys.compactMap { register($0.0, controlKey, $0.1) }
         // Control's release is what commits; poll it only while a switch is in progress.
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8), leeway: .milliseconds(1))
@@ -179,8 +202,9 @@ final class KeyTap {
         stopRepeat()
         modifierPoll?.cancel()
         modifierPoll = nil
-        if let escapeRef { UnregisterEventHotKey(escapeRef) }
-        escapeRef = nil
+        sessionRefs.forEach { UnregisterEventHotKey($0) }
+        sessionRefs = []
+        SystemShortcuts.resume()
         updateRegistration()
     }
 

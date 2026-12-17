@@ -362,6 +362,15 @@ async function onAppMessage(message) {
         } catch (e) {
             console.warn("tabby: activate failed", e);
         }
+    } else if (name === "close") {
+        // tabby's switcher closed this tab and Safari control is off.
+        const tabId = Number(info.tabId);
+        if (!tabs.has(tabId)) return;
+        try {
+            await browser.tabs.remove(tabId);
+        } catch (e) {
+            console.warn("tabby: close failed", e);
+        }
     } else if (name === "newWindow") {
         // Control-<n> in tabby: a window for this profile, where the current window is.
         if (!profile) await send({ type: "hello" }); // learn this instance's profile
