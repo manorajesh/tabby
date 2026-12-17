@@ -56,6 +56,13 @@ function flush() {
     loadIcons(windows);
 }
 
+// Closed tabs' thumbnails go in one message, however many tabs a closing window had.
+const drops = [];
+function drop(tabId) {
+    if (drops.push(tabId) > 1) return;
+    setTimeout(() => send({ type: "drop", tabIds: drops.splice(0) }), 30);
+}
+
 function inTop(tabId) {
     const t = tabs.get(tabId);
     if (!t) return false;
@@ -424,7 +431,7 @@ browser.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
     detach(tabId, windowId);
     tabs.delete(tabId);
     if (isWindowClosing && listFor(windowId).length === 0) mru.delete(windowId);
-    send({ type: "drop", tabIds: [tabId] });
+    drop(tabId);
     if (!isWindowClosing) refreshIndexes(windowId);
     else scheduleFlush();
 });
@@ -477,7 +484,7 @@ if (browser.tabs.onReplaced) {
             else ids[i] = added;
         }
         tabs.delete(removed);
-        send({ type: "drop", tabIds: [removed] });
+        drop(removed);
         if (old) {
             lastActivation.delete(old.windowId);
             if (!tabs.has(added)) remember({ ...old, id: added });

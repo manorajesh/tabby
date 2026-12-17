@@ -12,6 +12,8 @@ final class Updater {
         let version: String
         let zip: URL
         let page: URL
+        /// The zip's size in bytes, as GitHub lists it.
+        var size: Int? = nil
     }
 
     enum State: Equatable {
@@ -99,11 +101,11 @@ final class Updater {
               let tag = json["tag_name"] as? String,
               let page = (json["html_url"] as? String).flatMap(URL.init(string:)),
               let assets = json["assets"] as? [[String: Any]],
-              let zip = assets.lazy.compactMap({ $0["browser_download_url"] as? String })
-                  .first(where: { $0.hasSuffix(".zip") }).flatMap(URL.init(string:))
+              let asset = assets.first(where: { ($0["browser_download_url"] as? String)?.hasSuffix(".zip") == true }),
+              let zip = (asset["browser_download_url"] as? String).flatMap(URL.init(string:))
         else { return .failure(.network("GitHub didn't answer as expected.")) }
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        return .success(Release(version: version, zip: zip, page: page))
+        return .success(Release(version: version, zip: zip, page: page, size: asset["size"] as? Int))
     }
 
     private func finishCheck(_ result: Result<Release, UpdateError>, quietly: Bool) {
@@ -156,6 +158,10 @@ final class Updater {
             let result: Result<URL, UpdateError>
             if let error {
                 result = .failure(.network(error.localizedDescription))
+            } else if let location, let expected = release.size,
+                      let size = (try? location.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size != expected {
+                // Cut short: fail here, not halfway through unzipping.
+                result = .failure(.network("The download is \(size) bytes, not \(expected)."))
             } else if let location, (response as? HTTPURLResponse)?.statusCode == 200 {
                 do { result = .success(try Self.unpack(location, replacing: appURL, newerThan: currentVersion)) }
                 catch let e as UpdateError { result = .failure(e) }

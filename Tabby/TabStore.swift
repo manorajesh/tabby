@@ -36,6 +36,7 @@ final class TabStore {
             self?.settingsWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
         }
+        favicons.onLoad = { [weak self] in self?.onChange?() }
         reloadState()
     }
 
@@ -222,6 +223,11 @@ final class TabStore {
 /// never fetches anything from the sites you visit.
 final class FaviconCache {
     private var images: [String: NSImage] = [:]
+    private var wanted = Set<String>()
+    private var loading = Set<String>()
+    private let queue = DispatchQueue(label: "dev.mano.tabby.icons", qos: .userInitiated)
+    /// Called on the main thread when newly read icons are in.
+    var onLoad: (() -> Void)?
 
     init() {
         // Earlier versions fetched icons themselves and kept them in ~/Library/Caches.
@@ -237,12 +243,31 @@ final class FaviconCache {
     }
 
     /// Loads the icons these tabs use and forgets the rest (such as a closed private window's).
+    /// Files are read off the main thread.
     func load(for tabs: [TabInfo]) {
         let names = Set(tabs.compactMap(\.icon))
+        wanted = names
         images = images.filter { names.contains($0.key) }
         guard let dir = Shared.iconsDir else { return }
-        for name in names where images[name] == nil {
-            if let image = NSImage(contentsOf: dir.appending(path: name)), image.isValid { images[name] = image }
+        let missing = names.filter { images[$0] == nil && !loading.contains($0) }
+        guard !missing.isEmpty else { return }
+        loading.formUnion(missing)
+        queue.async { [weak self] in
+            var loaded: [String: NSImage] = [:]
+            for name in missing {
+                if let image = NSImage(contentsOf: dir.appending(path: name)), image.isValid { loaded[name] = image }
+            }
+            DispatchQueue.main.async { self?.finish(missing, loaded: loaded) }
         }
+    }
+
+    private func finish(_ names: Set<String>, loaded: [String: NSImage]) {
+        loading.subtract(names)
+        var added = false
+        for (name, image) in loaded where wanted.contains(name) {
+            images[name] = image
+            added = true
+        }
+        if added { onLoad?() }
     }
 }
