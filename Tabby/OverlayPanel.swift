@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The switcher overlay: a borderless, non-activating panel hosting the SwiftUI switcher
-/// (`SwitcherView`). Built once and reused. It appears and goes instantly, or with the Animate
-/// Switcher setting, materializes and dissolves.
+/// (`SwitcherView`). Built once and reused. With the Animate Switcher setting it scales and fades
+/// in and out (`scale(appearing:)`); otherwise it appears and goes instantly.
 ///
 /// The panel itself stays AppKit: SwiftUI can't make a window that never activates or takes focus
 /// from Safari, and tabby isn't the active app, so pointer tracking needs an always-active
@@ -85,19 +85,14 @@ final class OverlayPanel: NSPanel {
     private(set) var isShown = false
     /// Animating away after `hide()`, with the panel still on screen.
     private(set) var isAnimating = false
-    /// The animation of the current showing (fixed until the panel has gone).
-    private var animation = SwitcherAnimation.none
+    /// Whether the current showing animates (fixed until the panel has gone).
+    private var animates = false
     private var generation = 0
     /// The settings preview appears and goes instantly, and lets clicks through.
     private var isPreview = false
 
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    private var chosenAnimation: SwitcherAnimation {
-        isPreview || reduceMotion ? .none : Settings.switcherAnimation
-    }
-    /// Materialize's springs: quick in, quicker out.
-    private static let appear = Animation.snappy(duration: 0.17)
-    private static let disappear = Animation.smooth(duration: 0.13)
+    private var shouldAnimate: Bool { Settings.animateSwitcher && !isPreview && !reduceMotion }
 
     init() {
         host = NSHostingView(rootView: SwitcherView(model: model))
@@ -187,18 +182,9 @@ final class OverlayPanel: NSPanel {
         generation += 1
         isAnimating = false
         if !isShown && !returning {
-            animation = chosenAnimation
-            model.style = animation == .materialize ? .real : .instant
-            model.shown = animation != .materialize
-            // Scale & Fade brings the cards into focus, as materialize does.
-            model.contentBlur = animation == .scale ? Self.contentBlur : 0
-        }
-        // AppKit's own window animations play on orderFront and orderOut.
-        animationBehavior = switch animation {
-        case .fade: .utilityWindow
-        case .zoom: .documentWindow
-        case .pop: .alertPanel
-        default: .none
+            animates = shouldAnimate
+            // The cards come into focus as the switcher appears, as in materialize.
+            model.contentBlur = animates ? Self.contentBlur : 0
         }
 
         setFrame(NSRect(x: origin.x - margin, y: origin.y - margin,
@@ -209,17 +195,12 @@ final class OverlayPanel: NSPanel {
         orderFrontRegardless()
         isShown = true
         ignoresMouseEvents = isPreview
-        guard appearing else { return }
-        switch animation {
-        case .materialize: withAnimation(Self.appear) { model.shown = true }
-        case .scale: scale(appearing: true)
-        default: break
-        }
+        if appearing && animates { scale(appearing: true) }
     }
 
     /// How blurred the cards start and end, in points, as in SwiftUI's materialize.
     private static let contentBlur: CGFloat = 10
-    /// Scale & Fade's springs: in, with a little bounce; out, quicker and without.
+    /// The springs: in, with a little bounce; out, quicker and without.
     private static let scaleIn = (duration: 0.2, bounce: 0.1)
     private static let scaleOut = (duration: 0.14, bounce: 0.0)
 
@@ -336,36 +317,15 @@ final class OverlayPanel: NSPanel {
     func hide() {
         guard isShown else { return }
         isShown = false
-        switch animation {
-        case .none:
-            finishHiding()
-            return
-        case .fade, .zoom, .pop:
-            // AppKit animates the window out; clear the cards once it has gone.
-            orderOut(nil)
-            generation += 1
-            let current = generation
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                guard let self, self.generation == current, !self.isShown else { return }
-                self.model.cards = []
-            }
-            return
-        case .scale, .materialize:
-            break
-        }
+        guard animates else { finishHiding(); return }
         isAnimating = true
         // Clicks go to Safari while the switcher dissolves.
         ignoresMouseEvents = true
         generation += 1
         let current = generation
-        let done = { [weak self] in
+        scale(appearing: false) { [weak self] in
             guard let self, self.generation == current else { return }
             self.finishHiding()
-        }
-        if animation == .scale {
-            scale(appearing: false, completion: done)
-        } else {
-            withAnimation(Self.disappear) { model.shown = false } completion: { done() }
         }
     }
 
@@ -441,17 +401,7 @@ struct SwitcherCard: Equatable {
     }
 }
 
-enum SwitcherStyle {
-    /// The switcher's usual glass; the panel appears and goes as a whole.
-    case instant
-    /// SwiftUI's materialize, on its public glass.
-    case real
-}
-
 @Observable final class SwitcherModel {
-    var style = SwitcherStyle.instant
-    /// Whether the switcher is (becoming) visible; animated, it materializes and dissolves.
-    var shown = true
     var layout = SwitcherLayout()
     var cards: [SwitcherCard] = []
     var selected = 0
@@ -471,31 +421,15 @@ struct SwitcherView: View {
         let m = layout.metrics
         let t = model.lightness
         let shape = RoundedRectangle(cornerRadius: m.outerRadius, style: .continuous)
-        Group {
-            if model.style == .real {
-                // SwiftUI's own glass and materialize: the copied-link pill's look.
-                GlassEffectContainer {
-                    ZStack {
-                        if model.shown {
-                            cards
-                                .glassEffect(.regular.tint(.black.opacity(Glass.mix(0.25, 0.08, t))), in: shape)
-                                .glassEffectTransition(.materialize)
-                        }
-                    }
-                    .frame(width: layout.size.width, height: layout.size.height)
-                }
-            } else {
-                cards
-                    // One blur over all the cards, not one per piece of each card.
-                    .compositingGroup()
-                    .blur(radius: model.contentBlur)
-                    .background {
-                        SwitcherGlass(radius: m.outerRadius, tint: Glass.mix(0.5, 0.16, t)).clipShape(shape)
-                    }
+        cards
+            // One blur over all the cards, not one per piece of each card.
+            .compositingGroup()
+            .blur(radius: model.contentBlur)
+            .background {
+                SwitcherGlass(radius: m.outerRadius, tint: Glass.mix(0.5, 0.16, t)).clipShape(shape)
             }
-        }
-        .padding(OverlayPanel.Metrics.shadowMargin)
-        .background { SwitcherShadow(radius: m.outerRadius).opacity(model.shown ? 1 : 0) }
+            .padding(OverlayPanel.Metrics.shadowMargin)
+            .background { SwitcherShadow(radius: m.outerRadius) }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

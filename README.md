@@ -40,6 +40,9 @@
 - Under the cat in the menu bar, open **Settings** to choose how many tabs to show (2 to 16,
   default 5) and how big the switcher is. While you drag either slider, a live preview with sample
   tabs shows the result. The switcher wraps into rows to fit your window.
+- The switcher scales and fades in, its cards coming into focus as the glass forms, and fades out
+  the same way. To have it appear and disappear instantly, turn off Settings → **Animate Switcher**.
+  It's always instant when Reduce Motion is on.
 
 tabby is a native menu bar app that uses about 20 MB of memory and no CPU while idle (see
 [Performance](#performance)). It needs no Accessibility or Input Monitoring permission.
@@ -117,8 +120,8 @@ The project is signed with my team ID. To build with your own, replace `48Y89F7L
 
 A Safari Web Extension records each window's recent tabs, captures thumbnails and finds favicons. It
 passes them to the app through a shared App Group container. The app registers Control-Tab as a hot
-key only while Safari is frontmost, draws the switcher with Liquid Glass, and switches tabs with Apple
-Events (falling back to the extension).
+key only while Safari is frontmost, draws the switcher in SwiftUI with Liquid Glass, and switches tabs
+with Apple Events (falling back to the extension).
 
 | File | Job |
 |---|---|

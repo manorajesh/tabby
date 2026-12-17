@@ -31,12 +31,12 @@ enum Settings {
         }
     }
 
-    /// How the switcher appears and goes. While the options are being compared; one stays.
-    static var switcherAnimation: SwitcherAnimation {
-        get { UserDefaults.standard.string(forKey: "switcherAnimation").flatMap(SwitcherAnimation.init) ?? .materialize }
+    /// The switcher scales and fades in and out; off, it appears and goes instantly. On by default.
+    static var animateSwitcher: Bool {
+        get { UserDefaults.standard.object(forKey: "animateSwitcher") as? Bool ?? true }
         set {
-            guard newValue != switcherAnimation else { return }
-            UserDefaults.standard.set(newValue.rawValue, forKey: "switcherAnimation")
+            guard newValue != animateSwitcher else { return }
+            UserDefaults.standard.set(newValue, forKey: "animateSwitcher")
             NotificationCenter.default.post(name: changed, object: nil)
         }
     }
@@ -78,17 +78,3 @@ enum Settings {
     }
 }
 
-enum SwitcherAnimation: String, CaseIterable {
-    case none, fade, zoom, pop, scale, materialize
-
-    var title: String {
-        switch self {
-        case .none: "None"
-        case .fade: "Fade"
-        case .zoom: "Zoom"
-        case .pop: "Pop"
-        case .scale: "Scale & Fade"
-        case .materialize: "Materialize"
-        }
-    }
-}
