@@ -10,7 +10,7 @@ const MAX_TABS = 16;      // the largest history the app lets you choose
 const WINDOW_NONE = browser.windows.WINDOW_ID_NONE ?? -1;
 
 const mru = new Map();     // windowId -> [tabId], most recent first
-const tabs = new Map();    // tabId -> { id, windowId, title, url, favIconUrl, index, audible }
+const tabs = new Map();    // tabId -> { id, windowId, title, url, favIconUrl, index, incognito, audible }
 let focusedWindowId = WINDOW_NONE;
 let focusedAt = 0;
 let profile = null;        // learned from the native handler's reply
@@ -47,12 +47,13 @@ function flush() {
             const t = tabs.get(id);
             if (!t) continue;
             list.push({ id: t.id, title: t.title || "", url: t.url || "", favIconUrl: t.favIconUrl || null, index: t.index,
-                        audible: !!t.audible });
+                        icon: iconFor(t) || null, audible: !!t.audible });
             if (list.length === MAX_TABS) break;
         }
         windows.push({ id: windowId, tabs: list });
     }
     send({ type: "state", focusedWindowId, focusedAt, windows });
+    loadIcons(windows);
 }
 
 function inTop(tabId) {
@@ -80,6 +81,7 @@ function remember(tab) {
         url,
         favIconUrl: tab.favIconUrl || (keepIcon ? prev.favIconUrl : null) || null,
         index: tab.index ?? prev.index ?? 0,
+        incognito: tab.incognito ?? prev.incognito ?? false,
         audible: tab.audible ?? prev.audible ?? false,
     });
 }
@@ -117,6 +119,88 @@ async function probeIcon(tabId) {
         now.favIconUrl = icon;
         if (inTop(tabId)) scheduleFlush();
     } catch { /* page not loaded, or not scriptable */ }
+}
+
+// ---------- favicon files ----------
+// Icons are fetched here, inside Safari, rather than by the app: the request goes out with Safari's
+// own networking, and the app never touches the network for a page you visit. The handler keeps
+// them in the shared container; icons for private windows are kept apart and deleted once the
+// last private window closes.
+
+const icons = new Map();      // icon URL -> file name in the container, or null if it can't be loaded
+const iconsLoading = new Set();
+
+// Best first: the icon the page declares, then the site's /favicon.ico.
+function iconSources(t) {
+    let page;
+    try { page = new URL(t.url); } catch { return []; }
+    if (!/^https?:$/.test(page.protocol) || !page.hostname) return [];
+    const list = [];
+    if (t.favIconUrl) list.push(t.favIconUrl);
+    const fallback = `${page.protocol}//${page.hostname}/favicon.ico`;
+    if (!list.includes(fallback)) list.push(fallback);
+    return list;
+}
+
+function iconFor(t) {
+    for (const url of iconSources(t)) {
+        const file = icons.get(url);
+        if (file) return file;
+        if (file === undefined) return null; // the better icon isn't loaded yet
+    }
+    return null;
+}
+
+async function loadIcons(windows) {
+    const wanted = new Map(); // icon URL -> private
+    for (const w of windows) {
+        for (const item of w.tabs) {
+            const t = tabs.get(item.id);
+            if (!t) continue;
+            for (const url of iconSources(t)) {
+                const file = icons.get(url);
+                if (file === null) continue; // failed: try the next source
+                if (file === undefined && !iconsLoading.has(url)) wanted.set(url, (wanted.get(url) ?? true) && !!t.incognito);
+                break;
+            }
+        }
+    }
+    if (wanted.size === 0) return;
+    for (const url of wanted.keys()) iconsLoading.add(url);
+    const known = (await send({ type: "icon-check", urls: [...wanted.keys()] }))?.icons ?? {};
+    for (const [url, isPrivate] of wanted) {
+        icons.set(url, known[url] || (await fetchIcon(url, isPrivate)));
+        iconsLoading.delete(url);
+    }
+    scheduleFlush();
+}
+
+async function fetchIcon(url, isPrivate) {
+    try {
+        const response = await fetch(url, { credentials: "omit" });
+        if (!response.ok) return null;
+        const blob = await response.blob();
+        if (blob.size === 0 || blob.size > 1024 * 1024) return null;
+        const data = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+        });
+        return (await send({ type: "icon", url, data, private: isPrivate }))?.icon || null;
+    } catch {
+        return null;
+    }
+}
+
+// Once no private window is open, their icons go.
+function forgetPrivateIconsIfDone() {
+    for (const t of tabs.values()) if (t.incognito) return;
+    let had = false;
+    for (const [url, file] of icons) {
+        if (file && file.startsWith("private/")) { icons.delete(url); had = true; }
+    }
+    if (had) send({ type: "forget-private" });
 }
 
 function listFor(windowId) {
@@ -360,6 +444,8 @@ browser.windows.onFocusChanged.addListener((windowId) => {
 });
 
 browser.windows.onRemoved.addListener((windowId) => {
+    for (const [id, t] of tabs) if (t.windowId === windowId) tabs.delete(id);
+    forgetPrivateIconsIfDone();
     refreshes.delete(windowId);
     lastActivation.delete(windowId);
     closing.delete(windowId);

@@ -1,3 +1,5 @@
+import AppKit
+import CryptoKit
 import Foundation
 import ImageIO
 import SafariServices
@@ -15,8 +17,12 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         let profile = (item?.userInfo?[SFExtensionProfileKey] as? UUID)?.uuidString ?? "default"
         let message = item?.userInfo?[SFExtensionMessageKey] as? [String: Any] ?? [:]
 
+        var reply: [String: Any] = ["profile": profile]
         switch message["type"] as? String {
         case "state": writeState(message, profile: profile)
+        case "icon-check": reply["icons"] = existingIcons(message["urls"] as? [String] ?? [])
+        case "icon": reply["icon"] = writeIcon(message)
+        case "forget-private": forgetPrivateIcons()
         case "thumb": writeThumb(message, profile: profile)
         case "drop": dropThumbs(message["tabIds"] as? [Int] ?? [], profile: profile)
         case "reset": resetThumbs(profile: profile)
@@ -25,7 +31,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         }
 
         let response = NSExtensionItem()
-        response.userInfo = [SFExtensionMessageKey: ["profile": profile]]
+        response.userInfo = [SFExtensionMessageKey: reply]
         context.completeRequest(returningItems: [response], completionHandler: nil)
     }
 
@@ -90,8 +96,56 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         }
     }
 
+    // MARK: Icons
+
+    /// Icons are named by a hash of their URL; private windows' icons live in `private/`.
+    private func iconName(_ url: String, isPrivate: Bool) -> String {
+        let hash = SHA256.hash(data: Data(url.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        return isPrivate ? "private/\(hash)" : hash
+    }
+
+    private func existingIcons(_ urls: [String]) -> [String: String] {
+        guard let dir = Shared.iconsDir else { return [:] }
+        var found: [String: String] = [:]
+        for url in urls {
+            for name in [iconName(url, isPrivate: false), iconName(url, isPrivate: true)]
+            where FileManager.default.fileExists(atPath: dir.appending(path: name).path) {
+                found[url] = name
+                break
+            }
+        }
+        return found
+    }
+
+    /// Stores an icon the extension fetched, if it's an image; returns its file name.
+    private func writeIcon(_ message: [String: Any]) -> String? {
+        guard let url = message["url"] as? String, let dataURL = message["data"] as? String,
+              let comma = dataURL.firstIndex(of: ","),
+              let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
+              let image = NSImage(data: data), image.isValid,
+              let dir = Shared.iconsDir
+        else { return nil }
+        let name = iconName(url, isPrivate: message["private"] as? Bool ?? false)
+        let file = dir.appending(path: name)
+        ensureDir(file.deletingLastPathComponent())
+        do {
+            try data.write(to: file, options: .atomic)
+            return name
+        } catch {
+            log.error("icon write failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    private func forgetPrivateIcons() {
+        guard let dir = Shared.iconsDir else { return }
+        try? FileManager.default.removeItem(at: dir.appending(path: "private", directoryHint: .isDirectory))
+    }
+
     /// Safari reuses tab ids after a relaunch, so a fresh extension start clears that profile's thumbnails.
     private func resetThumbs(profile: String) {
+        // No private window outlives Safari.
+        forgetPrivateIcons()
         guard let dir = Shared.thumbsDir,
               let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
         for name in files where name.hasPrefix("\(profile)_") {

@@ -5,6 +5,12 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static func main() {
         let app = NSApplication.shared
+        // Hosting unit tests: no hot keys, menu bar item, login item or setup guide.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            app.setActivationPolicy(.prohibited)
+            app.run()
+            return
+        }
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
@@ -43,7 +49,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.updateStatusIcon()
         }
         store.onChange = { [weak self] in self?.stateChanged() }
-        store.favicons.onLoad = { [weak self] in self?.controller.storeChanged() }
         bridge.onFrontmostChange = { [weak self] isSafari in
             guard let self else { return }
             keys.setSafariFrontmost(isSafari)

@@ -18,6 +18,8 @@ enum Shared {
     }
     static var stateDir: URL? { container?.appending(path: "state", directoryHint: .isDirectory) }
     static var thumbsDir: URL? { container?.appending(path: "thumbs", directoryHint: .isDirectory) }
+    /// Favicons the extension fetched, named by `TabInfo.icon`.
+    static var iconsDir: URL? { container?.appending(path: "icons", directoryHint: .isDirectory) }
 
     static func stateFile(profile: String) -> URL? {
         stateDir?.appending(path: "\(profile).json", directoryHint: .notDirectory)
@@ -40,6 +42,8 @@ struct TabInfo: Codable, Equatable {
     var url: String
     var favIconUrl: String?
     var index: Int
+    /// The tab's favicon in `Shared.iconsDir`, once the extension has fetched it.
+    var icon: String?
     /// Playing sound, as Safari's tab bar shows with a speaker.
     var audible: Bool? = nil
 }
