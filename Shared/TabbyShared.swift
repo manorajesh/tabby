@@ -40,6 +40,8 @@ struct TabInfo: Codable, Equatable {
     var url: String
     var favIconUrl: String?
     var index: Int
+    /// Playing sound, as Safari's tab bar shows with a speaker.
+    var audible: Bool? = nil
 }
 
 /// Most-recently-used tabs of one Safari window; `tabs[0]` is the active tab.

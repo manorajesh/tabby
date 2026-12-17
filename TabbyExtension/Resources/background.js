@@ -10,7 +10,7 @@ const MAX_TABS = 16;      // the largest history the app lets you choose
 const WINDOW_NONE = browser.windows.WINDOW_ID_NONE ?? -1;
 
 const mru = new Map();     // windowId -> [tabId], most recent first
-const tabs = new Map();    // tabId -> { id, windowId, title, url, favIconUrl, index }
+const tabs = new Map();    // tabId -> { id, windowId, title, url, favIconUrl, index, audible }
 let focusedWindowId = WINDOW_NONE;
 let focusedAt = 0;
 let profile = null;        // learned from the native handler's reply
@@ -46,7 +46,8 @@ function flush() {
         for (const id of ids) {
             const t = tabs.get(id);
             if (!t) continue;
-            list.push({ id: t.id, title: t.title || "", url: t.url || "", favIconUrl: t.favIconUrl || null, index: t.index });
+            list.push({ id: t.id, title: t.title || "", url: t.url || "", favIconUrl: t.favIconUrl || null, index: t.index,
+                        audible: !!t.audible });
             if (list.length === MAX_TABS) break;
         }
         windows.push({ id: windowId, tabs: list });
@@ -79,6 +80,7 @@ function remember(tab) {
         url,
         favIconUrl: tab.favIconUrl || (keepIcon ? prev.favIconUrl : null) || null,
         index: tab.index ?? prev.index ?? 0,
+        audible: tab.audible ?? prev.audible ?? false,
     });
 }
 
@@ -196,6 +198,24 @@ async function seed() {
     for (const ids of mru.values()) ids.forEach(probeIcon);
 }
 
+// ---------- playing audio ----------
+// Safari reports which tabs are playing sound, but sends no update when that changes: tabby asks
+// at the start of each switch instead (with the "capture" command), so nothing runs in between.
+
+async function refreshAudible() {
+    try {
+        const playing = new Set((await browser.tabs.query({ audible: true })).map((t) => t.id));
+        let changed = false;
+        for (const t of tabs.values()) {
+            const audible = playing.has(t.id);
+            if (!!t.audible === audible) continue;
+            t.audible = audible;
+            if (inTop(t.id)) changed = true;
+        }
+        if (changed) flush();
+    } catch { /* Safari without the audible query */ }
+}
+
 // ---------- thumbnails ----------
 
 let captureTimer = null;
@@ -248,7 +268,9 @@ browser.tabs.onCreated.addListener((tab) => {
 browser.tabs.onUpdated.addListener((tabId, change, tab) => {
     if (!tabs.has(tabId)) join(tab);
     else remember(tab);
-    if (inTop(tabId) && ("title" in change || "url" in change || "favIconUrl" in change)) scheduleFlush();
+    if (inTop(tabId) && ("title" in change || "url" in change || "favIconUrl" in change || "audible" in change)) {
+        scheduleFlush();
+    }
     if (change.status === "complete") {
         probeIcon(tabId);
         if (tab.active) scheduleCapture(tab.windowId, tabId, 150);
@@ -384,6 +406,8 @@ async function onAppMessage(message) {
             try { await browser.windows.create({}); } catch (e2) { send({ type: "log", text: `create failed: ${e2}` }); }
         }
     } else if (name === "capture") {
+        // tabby is starting a switch.
+        refreshAudible();
         if (focusedWindowId !== WINDOW_NONE) capture(focusedWindowId, null);
     } else if (name === "resync") {
         seed();
