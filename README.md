@@ -61,7 +61,8 @@ tabby is a native menu bar app that uses about 20 MB of memory and no CPU while 
    Allow Safari control for profile shortcuts and faster tab switching. You can still switch tabs
    through the extension if you skip that permission.
 
-The guide is also in the menu bar, under the cat.
+The guide is also in the menu bar, under the cat. With **Launch at Login** on, macOS starts tabby at
+login and brings it straight back if it ever crashes; quitting from the menu keeps it quit.
 
 **Don't see tabby in Safari's extension list?** In Safari Settings → Advanced, turn on "Show features
 for web developers", then turn on Developer → "Allow unsigned extensions".
@@ -128,7 +129,8 @@ key only while Safari is frontmost, draws the switcher in SwiftUI with Liquid Gl
 with Apple Events (falling back to the extension).
 
 Favicons are fetched by the extension inside Safari, without cookies, and the app never loads them
-itself. Icons of private windows' tabs are kept apart and deleted when the last private window closes.
+itself. Icons of private windows' tabs are kept apart and deleted when the last private window closes,
+and private tabs never get a thumbnail: their cards show the site's icon.
 
 | File | Job |
 |---|---|

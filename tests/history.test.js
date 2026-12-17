@@ -16,20 +16,21 @@ async function setup() {
     }
     const tabs = api("tabs"), windows = api("windows");
     const initial = [tab(1, true), tab(2)];
-    const updates = [];
+    const updates = [], sent = [], timeouts = [];
     let state;
     windows.getAll = async () => [{ id: 1, tabs: initial, focused: true }];
     tabs.query = async () => [];
     tabs.update = async id => updates.push(id);
     const runtime = {
         connectNative: () => api("port"),
-        async sendNativeMessage(_, message) { if (message.type === "state") state = message; },
+        async sendNativeMessage(_, message) { sent.push(message); if (message.type === "state") state = message; },
     };
-    const ctx = vm.createContext({ browser: { tabs, windows, runtime }, setTimeout: () => 1, clearTimeout() {} });
+    const ctx = vm.createContext({ browser: { tabs, windows, runtime }, setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
+                                  clearTimeout() {}, Date });
     vm.runInContext(source, ctx);
     await settle();
     return {
-        events, tabs, updates,
+        events, tabs, updates, sent, timeouts, run: code => vm.runInContext(code, ctx),
         create: events["tabs.onCreated"],
         activate: (tabId, windowId = 1) => events["tabs.onActivated"]({ tabId, windowId }),
         ids(windowId = 1) {
@@ -120,4 +121,31 @@ test("the app's activate command switches by tab id, and ignores tabs it doesn't
     assert.deepEqual(ids(), [2, 1]);
     await events["port.onMessage"]({ name: "activate", userInfo: { tabId: 99 } });
     assert.deepEqual(updates, [2]);
+});
+
+test("private tabs never get a screenshot", async () => {
+    const { tabs, sent, run } = await setup();
+    let captures = 0;
+    tabs.captureVisibleTab = async () => { captures++; return "data:image/jpeg;base64,AA=="; };
+    tabs.query = async () => [{ ...tab(1, true), incognito: true }];
+    await run("capture(1, null)");
+    assert.equal(captures, 0);
+    tabs.query = async () => [tab(1, true)];
+    await run("capture(1, null)");
+    await settle();
+    assert.equal(captures, 1);
+    assert.equal(sent.filter(m => m.type === "thumb").length, 1);
+});
+
+test("reconnecting to tabby backs off while it isn't running", async () => {
+    const { events, timeouts } = await setup();
+    const delays = [];
+    for (let i = 0; i < 7; i++) {
+        const before = timeouts.length;
+        events["port.onDisconnect"]();
+        const retry = timeouts.slice(before).find(t => t.ms >= 2000);
+        delays.push(retry.ms);
+        retry.fn();
+    }
+    assert.deepEqual(delays, [2000, 4000, 8000, 16000, 32000, 60000, 60000]);
 });

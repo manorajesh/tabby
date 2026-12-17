@@ -312,6 +312,8 @@ async function capture(windowId, tabId) {
     try {
         const [active] = await browser.tabs.query({ active: true, windowId });
         if (!active || (tabId != null && active.id !== tabId)) return;
+        // Private pages never get a screenshot on disk; their cards show the site's icon instead.
+        if (active.incognito) return;
         const data = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 80 });
         if (data) send({ type: "thumb", tabId: active.id, data });
     } catch (_) {
@@ -500,19 +502,29 @@ async function onAppMessage(message) {
     }
 }
 
+// While tabby isn't running the connection keeps failing: wait longer each time, up to a minute,
+// and start again from 2 seconds once a connection has lasted.
 let port = null;
+let retryDelay = 2000;
 function connect() {
+    const openedAt = Date.now();
     try {
         port = browser.runtime.connectNative(APP_ID);
         port.onMessage.addListener(onAppMessage);
         port.onDisconnect.addListener(() => {
             port = null;
-            setTimeout(connect, 2000);
+            if (Date.now() - openedAt > 30000) retryDelay = 2000;
+            retry();
         });
     } catch (e) {
         port = null;
-        setTimeout(connect, 5000);
+        retry();
     }
+}
+
+function retry() {
+    setTimeout(connect, retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 60000);
 }
 
 connect();
