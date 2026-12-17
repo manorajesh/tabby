@@ -223,9 +223,9 @@ final class OverlayPanel: NSPanel {
     private static let scaleIn = (duration: 0.2, bounce: 0.1)
     private static let scaleOut = (duration: 0.14, bounce: 0.0)
 
-    /// Scale & Fade: the switcher grows from 95% as it fades in, its glass's refraction building
-    /// and its cards coming into focus (as SwiftUI's materialize does, measured: blur 10 pt to 0);
-    /// going, all of it in reverse, to 97%. Core Animation springs run by the render server, and
+    /// Scale & Fade: the switcher settles from 105% as it fades in, its glass's refraction building
+    /// and its cards coming into focus; going, it grows to 103% as all of that reverses. The same
+    /// directions as SwiftUI's materialize (measured: content 101.6% to 100%, blur 10 pt to 0). Core Animation springs run by the render server, and
     /// the cards' blur on the same spring in SwiftUI. Interrupted, it carries on from where it is.
     private func scale(appearing: Bool, completion: (() -> Void)? = nil) {
         guard let layer = host.layer else { completion?(); return }
@@ -235,10 +235,14 @@ final class OverlayPanel: NSPanel {
             t = CATransform3DScale(t, s, s, 1)
             return CATransform3DTranslate(t, -b.midX, -b.midY, 0)
         }
+        // Grown, the switcher must stay inside the panel, whose margin around it holds the shadow.
+        let glass = CGSize(width: b.width - 2 * Metrics.shadowMargin, height: b.height - 2 * Metrics.shadowMargin)
+        let room = 1 + 2 * (Metrics.shadowMargin - 1) / max(glass.width, glass.height, 1)
+        let large = min(appearing ? 1.05 : 1.03, room)
         let running = layer.animation(forKey: "scale.opacity") != nil
         let fromOpacity = running ? layer.presentation()?.opacity ?? 1 : (appearing ? 0 : 1)
         let fromTransform = running ? layer.presentation()?.transform ?? CATransform3DIdentity
-            : (appearing ? transform(0.95) : CATransform3DIdentity)
+            : (appearing ? transform(large) : CATransform3DIdentity)
         let (duration, bounce) = appearing ? Self.scaleIn : Self.scaleOut
         let spring = CASpringAnimation(perceptualDuration: duration, bounce: bounce)
         func animation(_ keyPath: String, from: Any, to: Any) -> CAAnimation {
@@ -255,7 +259,7 @@ final class OverlayPanel: NSPanel {
         CATransaction.setCompletionBlock(completion)
         layer.add(animation("opacity", from: fromOpacity, to: appearing ? 1 : 0), forKey: "scale.opacity")
         layer.add(animation("transform", from: NSValue(caTransform3D: fromTransform),
-                            to: NSValue(caTransform3D: appearing ? CATransform3DIdentity : transform(0.97))),
+                            to: NSValue(caTransform3D: appearing ? CATransform3DIdentity : transform(large))),
                   forKey: "scale.transform")
         // The glass's refraction builds from none, as the material forms.
         for backdrop in Self.backdrops(in: layer) {
@@ -350,6 +354,7 @@ final class OverlayPanel: NSPanel {
             break
         }
         isAnimating = true
+        HideTiming.start()   // TEMP: measuring whether the close plays out
         // Clicks go to Safari while the switcher dissolves.
         ignoresMouseEvents = true
         generation += 1
@@ -366,6 +371,7 @@ final class OverlayPanel: NSPanel {
     }
 
     private func finishHiding() {
+        HideTiming.finish(opacity: host.layer?.presentation()?.opacity)   // TEMP
         isAnimating = false
         orderOut(nil)
         if let layer = host.layer {
@@ -747,4 +753,37 @@ final class PointerView: NSView {
     // Control is held while the overlay is up, so a click may arrive as a secondary click.
     override func rightMouseDown(with event: NSEvent) { onClick?(point(event)) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// TEMP: times the switcher's close in real use. Logs when the window is removed, how visible it
+/// still was, and the longest stall of the main thread (which drives the cards' blur) meanwhile.
+enum HideTiming {
+    private static var started: CFTimeInterval?
+    private static var timer: Timer?
+    private static var last: CFTimeInterval = 0
+    private static var longestGap: CFTimeInterval = 0
+
+    static func start() {
+        started = CACurrentMediaTime()
+        last = started!
+        longestGap = 0
+        timer?.invalidate()
+        let t = Timer(timeInterval: 1.0 / 240, repeats: true) { _ in
+            let now = CACurrentMediaTime()
+            longestGap = max(longestGap, now - last)
+            last = now
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    static func finish(opacity: Float?) {
+        guard let started else { return }
+        let now = CACurrentMediaTime()
+        longestGap = max(longestGap, now - last)
+        timer?.invalidate()
+        timer = nil
+        self.started = nil
+        log.info("hide timing: removed after \(Int((now - started) * 1000), privacy: .public) ms, opacity then \(String(format: "%.3f", opacity ?? -1), privacy: .public), longest main-thread stall \(Int(longestGap * 1000), privacy: .public) ms")
+    }
 }
