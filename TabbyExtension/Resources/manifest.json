@@ -2,7 +2,7 @@
     "manifest_version": 2,
     "name": "tabby",
     "description": "Switch recent tabs with Control-Tab and Safari profiles with Control-1 through Control-9.",
-    "version": "1.8.2",
+    "version": "1.9.0",
     "icons": {
         "48": "icon-48.png",
         "96": "icon-96.png",
@@ -16,6 +16,14 @@
         ],
         "persistent": true
     },
+    "content_scripts": [
+        {
+            "matches": ["<all_urls>"],
+            "js": ["pip.js"],
+            "all_frames": true,
+            "run_at": "document_start"
+        }
+    ],
     "permissions": [
         "tabs",
         "nativeMessaging",
