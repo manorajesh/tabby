@@ -20,6 +20,8 @@ final class KeyTap {
         case profile(Int)
         /// Shift-Command-C: copy the current page's URL.
         case copyLink
+        /// Option-Shift-Command-C: copy it as a Markdown link, [title](url).
+        case copyMarkdownLink
     }
 
     enum Direction { case left, right, up, down }
@@ -30,7 +32,7 @@ final class KeyTap {
     /// Escape, Return, arrows and W: registered only while a switch is in progress.
     private var sessionRefs: [EventHotKeyRef] = []
     private var profileRefs: [EventHotKeyRef] = []
-    private var copyLinkRef: EventHotKeyRef?
+    private var copyLinkRefs: [EventHotKeyRef] = []
     /// Holding Shift-Command-C copies once, until it's released.
     private var copyLinkDown = false
     private var modifierPoll: DispatchSourceTimer?
@@ -45,6 +47,7 @@ final class KeyTap {
     private static let signature: OSType = 0x5442_4259 // 'TBBY'
     private enum ID: UInt32 {
         case tab = 1, shiftTab, escape, copyLink, enter, close, left, right, up, down
+        case copyMarkdownLink = 20
         case profile1 = 11, profile2, profile3, profile4, profile5, profile6, profile7, profile8, profile9
     }
     private static let digitKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
@@ -120,11 +123,12 @@ final class KeyTap {
             profileRefs = []
         }
         let wantCopyLink = want && Settings.copyLinkShortcut
-        if wantCopyLink, copyLinkRef == nil {
-            copyLinkRef = register(kVK_ANSI_C, cmdKey | shiftKey, .copyLink)
-        } else if !wantCopyLink, let ref = copyLinkRef {
-            UnregisterEventHotKey(ref)
-            copyLinkRef = nil
+        if wantCopyLink, copyLinkRefs.isEmpty {
+            copyLinkRefs = [register(kVK_ANSI_C, cmdKey | shiftKey, .copyLink),
+                            register(kVK_ANSI_C, cmdKey | shiftKey | optionKey, .copyMarkdownLink)].compactMap { $0 }
+        } else if !wantCopyLink, !copyLinkRefs.isEmpty {
+            copyLinkRefs.forEach { UnregisterEventHotKey($0) }
+            copyLinkRefs = []
             copyLinkDown = false
         }
     }
@@ -164,12 +168,12 @@ final class KeyTap {
             startRepeat(id) { .move(direction) }
         case (.left, false), (.right, false), (.up, false), (.down, false):
             stopRepeat(id)
-        case (.copyLink, false):
+        case (.copyLink, false), (.copyMarkdownLink, false):
             copyLinkDown = false
-        case (.copyLink, true):
+        case (.copyLink, true), (.copyMarkdownLink, true):
             guard !inSession, !copyLinkDown else { return }
             copyLinkDown = true
-            onAction(.copyLink)
+            onAction(id == .copyLink ? .copyLink : .copyMarkdownLink)
         case (_, true) where id.rawValue >= ID.profile1.rawValue:
             guard !inSession else { return }
             onAction(.profile(Int(id.rawValue - ID.profile1.rawValue) + 1))

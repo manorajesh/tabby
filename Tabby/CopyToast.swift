@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// "Copied current URL", in the top-right corner of Safari's window after Shift-Command-C.
+/// "Copied current URL", in the top-right corner of Safari's window after Shift-Command-C (or
+/// "Copied Markdown link" after Option-Shift-Command-C).
 ///
 /// The pill is Liquid Glass with the system's materialize transition: the glass and its
 /// refraction form in place, then dissolve away. The panel is built on first use and reused.
@@ -21,10 +22,19 @@ final class CopyToast: NSPanel {
     private static let inset = NSSize(width: 8, height: 53 + 8)
     private static let holdTime: TimeInterval = 1.1
     static let text = "Copied current URL"
+    static let markdownText = "Copied Markdown link"
+
+    /// The pill fits its message: 200pt for the URL one, wider by however much longer another is.
+    private static func width(for text: String) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        let w = { (s: String) in NSAttributedString(string: s, attributes: [.font: font]).size().width }
+        return max(size.width, (size.width + w(text) - w(Self.text)).rounded(.up))
+    }
+    private static let widest = [text, markdownText].map(width(for:)).max() ?? size.width
 
     init() {
         let size = Self.size, m = Self.margin
-        super.init(contentRect: NSRect(x: 0, y: 0, width: size.width + 2 * m, height: size.height + 2 * m),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: Self.widest + 2 * m, height: size.height + 2 * m),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isFloatingPanel = true
         level = .popUpMenu
@@ -36,7 +46,7 @@ final class CopyToast: NSPanel {
         isReleasedWhenClosed = false
         animationBehavior = .none
         ignoresMouseEvents = true
-        let host = NSHostingView(rootView: ToastView(model: model, size: size))
+        let host = NSHostingView(rootView: ToastView(model: model, height: size.height, margin: m))
         host.sizingOptions = []
         host.frame = NSRect(origin: .zero, size: frame.size)
         contentView = host
@@ -54,12 +64,22 @@ final class CopyToast: NSPanel {
     /// Shows the toast over `window` (Safari's front window frame), or the top-right of the screen.
     /// Pressing again while it's up gives the pill a small bump and keeps it up a little longer;
     /// pressing while it leaves brings it back.
-    func show(over window: NSRect?) {
+    func show(over window: NSRect?, text: String = CopyToast.text) {
         generation += 1
         hideTimer?.invalidate()
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                             userInfo: [.announcement: Self.text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
 
+        let changed = text != model.text
+        if phase == .hidden || !changed {
+            model.text = text
+            model.width = Self.width(for: text)
+        } else {
+            withAnimation(.snappy(duration: 0.2)) {
+                model.text = text
+                model.width = Self.width(for: text)
+            }
+        }
         switch phase {
         case .shown:
             bump()
@@ -67,7 +87,7 @@ final class CopyToast: NSPanel {
             withAnimation(appear) { model.shown = true }
         case .hidden:
             let area = window ?? NSScreen.main?.visibleFrame ?? .zero
-            setFrameOrigin(NSPoint(x: area.maxX - Self.inset.width - Self.size.width - Self.margin,
+            setFrameOrigin(NSPoint(x: area.maxX - Self.inset.width - Self.widest - Self.margin,
                                    y: area.maxY - Self.inset.height - Self.size.height - Self.margin))
             orderFrontRegardless()
             withAnimation(appear) { model.shown = true }
@@ -107,11 +127,14 @@ final class CopyToast: NSPanel {
 private final class ToastModel {
     var shown = false
     var bumped = false
+    var text = CopyToast.text
+    var width: CGFloat = 200
 }
 
 private struct ToastView: View {
     let model: ToastModel
-    let size: NSSize
+    let height: CGFloat
+    let margin: CGFloat
 
     var body: some View {
         GlassEffectContainer {
@@ -119,17 +142,19 @@ private struct ToastView: View {
                 if model.shown {
                     HStack(spacing: 7) {
                         Image(systemName: "link").font(.system(size: 13, weight: .semibold))
-                        Text(CopyToast.text).font(.system(size: 13, weight: .medium))
+                        Text(model.text).font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(.primary)
                     // A bump grows only the glass, evenly on every side; the text stays centred
                     // and still.
-                    .frame(width: size.width + (model.bumped ? 10 : 0), height: size.height + (model.bumped ? 4 : 0))
+                    .frame(width: model.width + (model.bumped ? 10 : 0), height: height + (model.bumped ? 4 : 0))
                     .glassEffect(.regular.tint(.black.opacity(0.32)), in: .capsule)
                     .glassEffectTransition(.materialize)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The pill keeps its right edge under Safari's toolbar buttons, whatever its width.
+            .frame(width: model.width + 2 * margin)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         }
         // Always dark glass with white text, whatever the page.
         .environment(\.colorScheme, .dark)
