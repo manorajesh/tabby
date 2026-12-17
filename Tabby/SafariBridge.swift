@@ -109,13 +109,32 @@ final class SafariBridge {
     /// Switches Safari's front window to `tab` with raw Apple Events, the fastest route (about
     /// 30ms quicker than messaging the extension). If Automation is denied, or the tab has moved
     /// since the extension last reported its position, the extension switches by tab id instead.
-    func activate(tab: TabInfo, profile: String) {
+    /// `inBackground` sends the Apple Events from a background queue, so the main thread stays
+    /// free (the switcher's animation runs on it); otherwise they block until Safari replies.
+    func activate(tab: TabInfo, profile: String, inBackground: Bool = false) {
         let start = DispatchTime.now()
-        if tab.index >= 0, !tab.url.isEmpty, switchByIndex(tab.index + 1, expectedURL: tab.url) {
-            let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
-            log.debug("switched in \(ms, privacy: .public)ms")
+        let canSwitch = tab.index >= 0 && !tab.url.isEmpty
+        guard inBackground, canSwitch, automationAllowed != false else {
+            if canSwitch, switchByIndex(tab.index + 1, expectedURL: tab.url) { logSwitch(since: start); return }
+            activateWithExtension(tab: tab, profile: profile)
             return
         }
+        switchQueue.async {
+            let switched = self.switchByIndex(tab.index + 1, expectedURL: tab.url)
+            DispatchQueue.main.async {
+                if switched { self.logSwitch(since: start) } else { self.activateWithExtension(tab: tab, profile: profile) }
+            }
+        }
+    }
+
+    private let switchQueue = DispatchQueue(label: "dev.mano.tabby.switch", qos: .userInteractive)
+
+    private func logSwitch(since start: DispatchTime) {
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
+        log.debug("switched in \(ms, privacy: .public)ms")
+    }
+
+    private func activateWithExtension(tab: TabInfo, profile: String) {
         SFSafariApplication.dispatchMessage(
             withName: "activate",
             toExtensionWithIdentifier: Shared.extensionBundleID,
@@ -215,14 +234,18 @@ final class SafariBridge {
         return send(Self.set(Self.property("cTab", of: Self.frontWindow), to: tab)) != nil
     }
 
+    /// Safe off the main thread: the permission is only read and changed on main.
     func send(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
-        guard automationAllowed != false else { return nil }
+        if Thread.isMainThread, automationAllowed == false { return nil }
         do {
             let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 1)
             return reply.paramDescriptor(forKeyword: keyDirectObject) ?? reply
         } catch {
             let code = (error as NSError).code
-            if code == Int(errAEEventNotPermitted) { automationAllowed = false }
+            if code == Int(errAEEventNotPermitted) {
+                if Thread.isMainThread { automationAllowed = false }
+                else { DispatchQueue.main.async { self.automationAllowed = false } }
+            }
             log.error("apple event failed: \(code)")
             return nil
         }

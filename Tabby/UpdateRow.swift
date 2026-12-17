@@ -172,7 +172,7 @@ enum BugReport {
         - macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) on \(model)
         - Safari \(safari)
         - Safari extension: \(extensionOn ? "on" : "off") · Safari control: \(control) · Profile shortcuts: \(shortcuts)
-        - Recent tabs: \(Settings.historySize) · Switcher size: \(Int((Settings.overlayScale * 100).rounded()))% · Glass: \(Glass.isFallback ? "fallback" : "native")
+        - Recent tabs: \(Settings.historySize) · Switcher size: \(Int((Settings.overlayScale * 100).rounded()))% · Animated: \(Settings.animateSwitcher ? "yes" : "no") · Glass: \(Glass.isFallback ? "fallback" : "native")
         """
         var components = URLComponents(url: AppInfo.repoURL.appending(path: "issues/new"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "labels", value: "bug"), URLQueryItem(name: "body", value: body)]

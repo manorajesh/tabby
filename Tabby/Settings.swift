@@ -31,6 +31,16 @@ enum Settings {
         }
     }
 
+    /// The switcher scales and fades in and out; off, it appears and goes instantly. On by default.
+    static var animateSwitcher: Bool {
+        get { UserDefaults.standard.object(forKey: "animateSwitcher") as? Bool ?? true }
+        set {
+            guard newValue != animateSwitcher else { return }
+            UserDefaults.standard.set(newValue, forKey: "animateSwitcher")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
     /// Shift-Command-C copies the current page's URL, as in Arc. On by default.
     static var copyLinkShortcut: Bool {
         get { UserDefaults.standard.object(forKey: "copyLinkShortcut") as? Bool ?? true }
@@ -67,3 +77,4 @@ enum Settings {
         }
     }
 }
+

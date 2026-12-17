@@ -326,6 +326,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         return [
             viewItem(history),
             viewItem(size),
+            viewItem(SwitchRow(title: "Animate Switcher", isOn: Settings.animateSwitcher) { on in
+                Settings.animateSwitcher = on
+                return on
+            }),
             profiles,
             viewItem(SwitchRow(title: "Copy Link with ⇧⌘C", isOn: Settings.copyLinkShortcut) { on in
                 Settings.copyLinkShortcut = on
