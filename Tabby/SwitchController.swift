@@ -61,7 +61,7 @@ final class SwitchController {
         case .close: closeSelected()
         case .commit: commit()
         case .cancel: cancel()
-        case .profile, .copyLink: break
+        case .profile, .copyLink, .copyMarkdownLink: break
         }
     }
 

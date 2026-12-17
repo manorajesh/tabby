@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch action {
         case .profile(let number): self?.profiles.switchTo(number: number)
         case .copyLink: self?.copyLink()
+        case .copyMarkdownLink: self?.copyLink(asMarkdown: true)
         default: self?.controller.handle(action)
         }
     }
@@ -112,7 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Shift-Command-C: copies the current page's URL and confirms with a toast. Safari's own
     /// answer is exact; without Safari control, the extension's last report of the window is used.
-    private func copyLink() {
+    /// Option-Shift-Command-C copies `[title](url)` instead.
+    private func copyLink(asMarkdown: Bool = false) {
         let window = bridge.focusedWindow()
         let context = store.context(windowTitle: window?.title)
         let tab = context?.tabs.first
@@ -123,12 +125,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.declareTypes([.string, .URL], owner: nil)
-        pasteboard.setString(url, forType: .string)
-        pasteboard.setString(url, forType: .URL)
+        if asMarkdown {
+            let title = bridge.currentTitle() ?? tab?.title ?? ""
+            pasteboard.setString(MarkdownLink.make(title: title, url: url), forType: .string)
+        } else {
+            pasteboard.declareTypes([.string, .URL], owner: nil)
+            pasteboard.setString(url, forType: .string)
+            pasteboard.setString(url, forType: .URL)
+        }
 
         if toast == nil { toast = CopyToast() }
-        toast?.show(over: window?.frame)
+        toast?.show(over: window?.frame, text: asMarkdown ? CopyToast.markdownText : CopyToast.text)
     }
 
     // MARK: Login item
@@ -210,5 +217,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         icon.isTemplate = true
         return icon
+    }
+}
+
+/// `[title](url)`, safe to paste into Markdown: brackets in the title are escaped, and a URL with
+/// spaces or parentheses goes in angle brackets. A page without a title shows its URL.
+enum MarkdownLink {
+    static func make(title: String, url: String) -> String {
+        var text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { text = url }
+        text = text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+            .replacingOccurrences(of: "\n", with: " ")
+        let needsBrackets = url.contains { " ()<>".contains($0) }
+        let target = needsBrackets
+            ? "<" + url.replacingOccurrences(of: "<", with: "%3C").replacingOccurrences(of: ">", with: "%3E") + ">"
+            : url
+        return "[\(text)](\(target))"
     }
 }

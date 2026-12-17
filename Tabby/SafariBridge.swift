@@ -256,6 +256,14 @@ final class SafariBridge {
         return url
     }
 
+    /// The current tab's title in Safari's front window; nil without Safari control.
+    func currentTitle() -> String? {
+        guard automationAllowed == true,
+              let title = send(Self.get(Self.property("pnam", of: Self.property("cTab", of: Self.frontWindow))))?.stringValue
+        else { return nil }
+        return title
+    }
+
     // MARK: Raw Apple Events
     //
     // Built by hand instead of compiling AppleScript: on macOS 27 every AppleScript compile runs
