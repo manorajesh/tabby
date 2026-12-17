@@ -123,6 +123,9 @@ passes them to the app through a shared App Group container. The app registers C
 key only while Safari is frontmost, draws the switcher in SwiftUI with Liquid Glass, and switches tabs
 with Apple Events (falling back to the extension).
 
+Favicons are fetched by the extension inside Safari, without cookies, and the app never loads them
+itself. Icons of private windows' tabs are kept apart and deleted when the last private window closes.
+
 | File | Job |
 |---|---|
 | `TabbyExtension/Resources/background.js` | Recent tabs per window, thumbnails, favicons |
