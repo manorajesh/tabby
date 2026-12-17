@@ -175,6 +175,7 @@ final class OverlayPanel: NSPanel {
         }
         model.lightness = lightness(of: store?.thumbnail(profile: profile, tabID: tabs[0].id))
         model.selected = max(0, min(selected, count - 1))
+        if !isPreview, !isShown || isAnimating { announceSelection() }
 
         // Shown again while animating away: it comes back from where it is.
         let appearing = !isShown || isAnimating
@@ -323,7 +324,23 @@ final class OverlayPanel: NSPanel {
     func select(_ index: Int) {
         guard !model.cards.isEmpty else { return }
         let index = max(0, min(index, model.cards.count - 1))
-        if index != model.selected { model.selected = index }
+        if index != model.selected {
+            model.selected = index
+            announceSelection()
+        }
+    }
+
+    /// VoiceOver reads the selected tab, and where it is in the list, as the selection moves.
+    func announceSelection(after prefix: String? = nil) {
+        guard model.cards.indices.contains(model.selected) else { return }
+        let card = "\(model.cards[model.selected].spoken), \(model.selected + 1) of \(model.cards.count)"
+        announce(prefix.map { "\($0), \(card)" } ?? card)
+    }
+
+    /// Speaks `text` with VoiceOver, interrupting what it was saying; nothing without VoiceOver.
+    func announce(_ text: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     func hide() {
@@ -401,6 +418,7 @@ struct SwitcherCard: Equatable {
     var thumbnail: CGImage?
     var favicon: NSImage?
     var audible = false
+    var muted = false
 
     init(tab: TabInfo, thumbnail: CGImage?, favicon: NSImage?) {
         let label = tab.title.isEmpty ? (URL(string: tab.url)?.host() ?? tab.url) : tab.title
@@ -408,10 +426,15 @@ struct SwitcherCard: Equatable {
         self.thumbnail = thumbnail
         self.favicon = favicon
         audible = tab.audible ?? false
+        muted = tab.muted ?? false
     }
+
+    /// What VoiceOver reads for the card.
+    var spoken: String { title + (muted ? ", muted" : audible ? ", playing audio" : "") }
 
     static func == (a: Self, b: Self) -> Bool {
         a.title == b.title && a.thumbnail === b.thumbnail && a.favicon === b.favicon && a.audible == b.audible
+            && a.muted == b.muted
     }
 }
 
@@ -503,12 +526,12 @@ struct CardView: View, Equatable {
                     .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
                     .padding(.horizontal, 2)   // as an AppKit label insets its text
                     .frame(maxWidth: .infinity, alignment: .leading)
-                // Playing sound: a speaker at the end of the title, as in Safari's tab bar.
-                if card.audible {
-                    Image(systemName: "speaker.wave.2.fill")
+                // Playing sound, or muted: a speaker at the end of the title, as in Safari's tab bar.
+                if card.muted || card.audible {
+                    Image(systemName: card.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.system(size: m.iconSize * 0.85))
                         .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                        .accessibilityLabel("Playing audio")
+                        .accessibilityLabel(card.muted ? "Muted" : "Playing audio")
                 }
             }
             .padding(.leading, 2)

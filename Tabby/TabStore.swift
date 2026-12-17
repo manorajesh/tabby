@@ -41,6 +41,11 @@ final class TabStore {
 
     private var settingsWork: DispatchWorkItem?
 
+    /// A store holding `states`, without watching the shared container: for tests.
+    init(states: [ProfileState]) {
+        profiles = Dictionary(states.map { ($0.profile, $0) }) { a, _ in a }
+    }
+
     var hasState: Bool { !profiles.isEmpty }
 
     // MARK: Loading
@@ -189,6 +194,15 @@ final class TabStore {
         for i in state.windows[w].tabs.indices where state.windows[w].tabs[i].index > index {
             state.windows[w].tabs[i].index -= 1
         }
+        profiles[profile] = state
+    }
+
+    /// Optimistically records a tab muted or unmuted from the switcher.
+    func markMuted(profile: String, windowId: Int, tabID: Int, muted: Bool) {
+        guard var state = profiles[profile],
+              let w = state.windows.firstIndex(where: { $0.id == windowId }),
+              let t = state.windows[w].tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        state.windows[w].tabs[t].muted = muted
         profiles[profile] = state
     }
 

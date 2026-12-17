@@ -10,7 +10,7 @@ const MAX_TABS = 16;      // the largest history the app lets you choose
 const WINDOW_NONE = browser.windows.WINDOW_ID_NONE ?? -1;
 
 const mru = new Map();     // windowId -> [tabId], most recent first
-const tabs = new Map();    // tabId -> { id, windowId, title, url, favIconUrl, index, incognito, audible }
+const tabs = new Map();    // tabId -> { id, windowId, title, url, favIconUrl, index, incognito, audible, muted }
 let focusedWindowId = WINDOW_NONE;
 let focusedAt = 0;
 let profile = null;        // learned from the native handler's reply
@@ -47,7 +47,7 @@ function flush() {
             const t = tabs.get(id);
             if (!t) continue;
             list.push({ id: t.id, title: t.title || "", url: t.url || "", favIconUrl: t.favIconUrl || null, index: t.index,
-                        icon: iconFor(t) || null, audible: !!t.audible });
+                        icon: iconFor(t) || null, audible: !!t.audible, muted: !!t.muted });
             if (list.length === MAX_TABS) break;
         }
         windows.push({ id: windowId, tabs: list });
@@ -83,6 +83,7 @@ function remember(tab) {
         index: tab.index ?? prev.index ?? 0,
         incognito: tab.incognito ?? prev.incognito ?? false,
         audible: tab.audible ?? prev.audible ?? false,
+        muted: tab.mutedInfo?.muted ?? prev.muted ?? false,
     });
 }
 
@@ -282,22 +283,25 @@ async function seed() {
     for (const ids of mru.values()) ids.forEach(probeIcon);
 }
 
-// ---------- playing audio ----------
-// Safari reports which tabs are playing sound, but sends no update when that changes: tabby asks
-// at the start of each switch instead (with the "capture" command), so nothing runs in between.
+// ---------- sound ----------
+// Safari reports which tabs are playing sound and which are muted, but sends no update when that
+// changes: tabby asks at the start of each switch instead (with the "capture" command), so nothing
+// runs in between.
 
 async function refreshAudible() {
     try {
-        const playing = new Set((await browser.tabs.query({ audible: true })).map((t) => t.id));
+        const now = new Map((await browser.tabs.query({})).map((t) => [t.id, t]));
         let changed = false;
         for (const t of tabs.values()) {
-            const audible = playing.has(t.id);
-            if (!!t.audible === audible) continue;
+            const audible = !!now.get(t.id)?.audible;
+            const muted = !!now.get(t.id)?.mutedInfo?.muted;
+            if (!!t.audible === audible && !!t.muted === muted) continue;
             t.audible = audible;
+            t.muted = muted;
             if (inTop(t.id)) changed = true;
         }
         if (changed) flush();
-    } catch { /* Safari without the audible query */ }
+    } catch { /* Safari without these */ }
 }
 
 // ---------- thumbnails ----------
@@ -354,7 +358,8 @@ browser.tabs.onCreated.addListener((tab) => {
 browser.tabs.onUpdated.addListener((tabId, change, tab) => {
     if (!tabs.has(tabId)) join(tab);
     else remember(tab);
-    if (inTop(tabId) && ("title" in change || "url" in change || "favIconUrl" in change || "audible" in change)) {
+    if (inTop(tabId) && ("title" in change || "url" in change || "favIconUrl" in change || "audible" in change
+                         || "mutedInfo" in change)) {
         scheduleFlush();
     }
     if (change.status === "complete") {
@@ -480,6 +485,19 @@ async function onAppMessage(message) {
             await browser.tabs.remove(tabId);
         } catch (e) {
             console.warn("tabby: close failed", e);
+        }
+    } else if (name === "mute") {
+        // M in tabby's switcher.
+        const tabId = Number(info.tabId);
+        const t = tabs.get(tabId);
+        if (!t) return;
+        const muted = !!info.muted;
+        try {
+            await browser.tabs.update(tabId, { muted });
+            t.muted = muted;
+            if (inTop(tabId)) flush();
+        } catch (e) {
+            console.warn("tabby: mute failed", e);
         }
     } else if (name === "newWindow") {
         // Control-<n> in tabby: a window for this profile, where the current window is.
