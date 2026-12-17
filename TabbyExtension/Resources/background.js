@@ -143,8 +143,9 @@ browser.runtime.onMessage.addListener((message, sender) => {
 });
 
 // Pages playing video ask again after the setting or a tab's mute changes.
+const PIP_CHANGED = `document.dispatchEvent(new Event("tabby:pip-changed"))`;
 function pipChanged(tabId) {
-    const notify = (id) => browser.tabs.sendMessage(id, { type: "pip-changed" }).catch(() => {});
+    const notify = (id) => browser.tabs.executeScript(id, { code: PIP_CHANGED, allFrames: true }).catch(() => {});
     if (tabId != null) return notify(tabId);
     browser.tabs.query({}).then((all) => all.forEach((t) => notify(t.id)), () => {});
 }

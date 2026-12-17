@@ -34,11 +34,11 @@
     }
     document.addEventListener("playing", heard, true);
     document.addEventListener("volumechange", heard, true);
-    browser.runtime.onMessage.addListener((message) => {
-        if (message?.type !== "pip-changed") return;
+    // An event, not a runtime message listener: one of those in every frame wakes pages up.
+    document.addEventListener("tabby:pip-changed", () => {
         allowed = null;
         if (playing()) ask();
-    });
+    }, true);
 
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {

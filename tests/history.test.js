@@ -154,7 +154,7 @@ test("reconnecting to tabby backs off while it isn't running", async () => {
 test("the background answers pip.js with the setting and the tab's mute state", async () => {
     const { events, tabs } = await setup();
     const told = [];
-    tabs.sendMessage = async (id, message) => told.push([id, message.type]);
+    tabs.executeScript = async (id, { code }) => told.push([id, code]);
     const ask = tab => events["runtime.onMessage"]({ type: "pip" }, { tab });
     assert.equal((await ask({ id: 1, mutedInfo: { muted: false } })).pip, true);
     assert.equal((await ask({ id: 1, mutedInfo: { muted: true } })).pip, false);
@@ -178,7 +178,7 @@ function page({ allow = true } = {}) {
     const document = { hidden: false, visibilityState: "visible", pictureInPictureElement: null,
                        querySelectorAll: () => [video], addEventListener: on("document.") };
     const browser = { runtime: { sendMessage: async () => { asked.push(1); return { pip: allow }; },
-                                 onMessage: { addListener: fn => { listeners["runtime.message"] = fn; } } } };
+                                 onMessage: { addListener() { throw new Error("no listener in pages"); } } } };
     vm.runInContext(pipSource, vm.createContext({ document, browser, HTMLVideoElement, addEventListener: on("window."),
                                                   setTimeout: fn => timers.push(fn) }));
     const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -192,7 +192,7 @@ function page({ allow = true } = {}) {
             for (const fn of timers.splice(0)) fn();
             await settle();
         },
-        async changed() { listeners["runtime.message"]({ type: "pip-changed" }); await settle(); },
+        async changed() { listeners["document.tabby:pip-changed"](); await settle(); },
         pagehide: () => listeners["window.pagehide"](),
     };
 }
