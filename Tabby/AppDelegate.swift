@@ -40,7 +40,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.updateStatusIcon()
         }
         store.onChange = { [weak self] in self?.stateChanged() }
-        store.favicons.onLoad = { [weak self] in self?.controller.storeChanged() }
         bridge.onFrontmostChange = { [weak self] isSafari in
             guard let self else { return }
             keys.setSafariFrontmost(isSafari)
