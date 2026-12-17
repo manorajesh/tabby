@@ -33,6 +33,9 @@
   tabby briefly turns off Mission Control's Control-arrow shortcuts so the arrows reach it.
   A tab playing sound shows a speaker after its title; press M to mute or unmute the selected tab.
   With VoiceOver on, tabby reads each tab as you move to it.
+- **Picture in Picture on tab switch**, like Arc: switch away from a tab playing a video (with tabby,
+  a click or a new tab) and the video follows you in Picture in Picture; switch back and it returns
+  to the page. Turn it off in Settings → **Picture in Picture on Tab Switch**.
 - **Control-1 through Control-9** switches Safari profiles in place, like Arc spaces.
   [Set up your profiles](#profiles) and choose their order.
 - **Shift-Command-C** copies the current page's URL, like Arc, and a small glass "Copied current URL"

@@ -10,6 +10,27 @@ enum Shared {
     static let stateChangedNote = "dev.mano.tabby.state-changed"
     static let thumbsChangedNote = "dev.mano.tabby.thumbs-changed"
 
+    /// Settings the extension reads too: a small property list in the shared container.
+    static var settingsFile: URL? { container?.appending(path: "settings.plist", directoryHint: .notDirectory) }
+
+    private static func sharedSetting(_ key: String) -> Any? {
+        settingsFile.flatMap { NSDictionary(contentsOf: $0) }?[key]
+    }
+
+    private static func setSharedSetting(_ key: String, _ value: Any) {
+        guard let file = settingsFile else { return }
+        let settings = NSMutableDictionary(contentsOf: file) ?? NSMutableDictionary()
+        settings[key] = value
+        try? settings.write(to: file)
+    }
+
+    /// A playing video goes into Picture in Picture when you switch to another tab, and comes
+    /// back when you return. On by default.
+    static var autoPictureInPicture: Bool {
+        get { sharedSetting("autoPictureInPicture") as? Bool ?? true }
+        set { setSharedSetting("autoPictureInPicture", newValue) }
+    }
+
     /// The longest edge, in pixels, of a stored thumbnail.
     static let thumbMaxPixels = 960
 
