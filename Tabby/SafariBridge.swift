@@ -155,7 +155,7 @@ final class SafariBridge {
         SFSafariApplication.dispatchMessage(
             withName: "mute", toExtensionWithIdentifier: Shared.extensionBundleID,
             userInfo: ["tabId": tab.id, "profile": profile, "muted": muted]
-        ) { error in
+        ) { @Sendable error in
             if let error { log.error("dispatch mute failed: \(error.localizedDescription, privacy: .public)") }
         }
     }
@@ -250,7 +250,7 @@ final class SafariBridge {
         SFSafariApplication.dispatchMessage(
             withName: "settings", toExtensionWithIdentifier: Shared.extensionBundleID,
             userInfo: ["autoPiP": Settings.autoPictureInPicture]
-        ) { error in
+        ) { @Sendable error in
             if let error { log.error("dispatch settings failed: \(error.localizedDescription, privacy: .public)") }
         }
     }
