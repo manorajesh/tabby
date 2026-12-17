@@ -5,6 +5,12 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static func main() {
         let app = NSApplication.shared
+        // Hosting unit tests: no hot keys, menu bar item, login item or setup guide.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            app.setActivationPolicy(.prohibited)
+            app.run()
+            return
+        }
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
