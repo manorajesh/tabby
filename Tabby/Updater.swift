@@ -163,9 +163,8 @@ final class Updater {
                 // Cut short: fail here, not halfway through unzipping.
                 result = .failure(.network("The download is \(size) bytes, not \(expected)."))
             } else if let location, (response as? HTTPURLResponse)?.statusCode == 200 {
-                do { result = .success(try Self.unpack(location, replacing: appURL, newerThan: currentVersion)) }
-                catch let e as UpdateError { result = .failure(e) }
-                catch { result = .failure(.invalid(error.localizedDescription)) }
+                do throws(UpdateError) { result = .success(try Self.unpack(location, replacing: appURL, newerThan: currentVersion)) }
+                catch { result = .failure(error) }
             } else {
                 result = .failure(.network("The download didn't finish."))
             }
@@ -183,30 +182,37 @@ final class Updater {
     }
 
     /// Unzips the download next to the app (same volume, so the swap is a rename) and checks it.
-    nonisolated private static func unpack(_ zip: URL, replacing appURL: URL, newerThan currentVersion: String) throws -> URL {
-        let fm = FileManager.default
-        let folder = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: appURL, create: true)
-        let ditto = Process()
-        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        ditto.arguments = ["-x", "-k", zip.path, folder.path]
-        try ditto.run()
-        ditto.waitUntilExit()
-        guard ditto.terminationStatus == 0,
-              let app = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-                  .first(where: { $0.pathExtension == "app" })
-        else { throw UpdateError.invalid("The download couldn't be opened.") }
+    nonisolated private static func unpack(_ zip: URL, replacing appURL: URL,
+                                           newerThan currentVersion: String) throws(UpdateError) -> URL {
+        let app: URL?
+        do {
+            let fm = FileManager.default
+            let folder = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: appURL, create: true)
+            let ditto = Process()
+            ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            ditto.arguments = ["-x", "-k", zip.path, folder.path]
+            try ditto.run()
+            ditto.waitUntilExit()
+            app = ditto.terminationStatus == 0
+                ? try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first { $0.pathExtension == "app" }
+                : nil
+        } catch {
+            throw .invalid(error.localizedDescription)
+        }
+        guard let app else { throw .invalid("The download couldn't be opened.") }
         try verify(app, against: appURL, newerThan: currentVersion)
         return app
     }
 
     /// The new app must be tabby, newer, and signed by the same team as the installed one.
-    nonisolated private static func verify(_ app: URL, against current: URL, newerThan currentVersion: String) throws {
+    nonisolated private static func verify(_ app: URL, against current: URL,
+                                           newerThan currentVersion: String) throws(UpdateError) {
         guard let bundle = Bundle(url: app), bundle.bundleIdentifier == Bundle(url: current)?.bundleIdentifier,
               let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
               isNewer(version, than: currentVersion)
-        else { throw UpdateError.invalid("The download isn't a newer tabby.") }
+        else { throw .invalid("The download isn't a newer tabby.") }
         guard let team = teamIdentifier(of: current), let identifier = bundle.bundleIdentifier else {
-            throw UpdateError.invalid("This copy of tabby isn't signed, so updates can't be checked.")
+            throw .invalid("This copy of tabby isn't signed, so updates can't be checked.")
         }
         let text = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
         var requirement: SecRequirement?
@@ -215,7 +221,7 @@ final class Updater {
               SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
               SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode
                                                           | kSecCSStrictValidate), requirement) == errSecSuccess
-        else { throw UpdateError.invalid("The download isn't signed by tabby's developer.") }
+        else { throw .invalid("The download isn't signed by tabby's developer.") }
     }
 
     nonisolated private static func teamIdentifier(of app: URL) -> String? {
