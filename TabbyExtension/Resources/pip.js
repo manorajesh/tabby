@@ -49,10 +49,12 @@
             return;
         }
         const v = playing();
-        if (!v || !allowed) return;
-        // After this event a closing tab gets pagehide: leave its video alone.
-        setTimeout(() => {
-            if (leaving || !document.hidden || v.paused || v.webkitPresentationMode !== "inline") return;
+        if (!v || allowed === false) return;
+        // After this event a closing tab gets pagehide: leave its video alone. Without an answer
+        // yet (asked too early, say while Safari was starting), ask now and go once it's in.
+        setTimeout(async () => {
+            if (allowed === null) await ask();
+            if (!allowed || leaving || !document.hidden || v.paused || v.webkitPresentationMode !== "inline") return;
             v.webkitSetPresentationMode("picture-in-picture");
             moved = v;
         }, 0);

@@ -240,6 +240,13 @@ test("pip.js: muted autoplay asks nothing; a change from tabby asks again", asyn
     assert.equal(p.video.webkitPresentationMode, "picture-in-picture");
 });
 
+test("pip.js: with no answer yet, it asks as the page hides", async () => {
+    const p = page();
+    await p.show(false);
+    assert.equal(p.asked.length, 1);
+    assert.equal(p.video.webkitPresentationMode, "picture-in-picture");
+});
+
 test("pip.js: a Picture in Picture the user started is left alone on return", async () => {
     const p = page();
     await p.play();
