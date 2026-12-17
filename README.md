@@ -170,7 +170,9 @@ Measured on an M-series MacBook (macOS 27.3) with tabby 1.2.0:
   mostly the helper shrinking Safari's screenshot into a thumbnail. Safari also spends roughly 20 ms
   taking that screenshot.
 - **Battery.** Energy impact rounds to zero. Even at a few hundred tab switches a day, the total is
-  about 20 seconds of CPU time.
+  about 20 seconds of CPU time. Hidden profile windows cost less than open ones: Safari pauses their
+  pages. A test page busy on a timer used 17% CPU in a window behind another one, and 0.2% once
+  hidden.
 
 ## License
 
