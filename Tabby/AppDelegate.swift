@@ -62,6 +62,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bridge.onExtensionStateChange = { [weak self] in self?.stateChanged() }
         // Windows hidden for profile shortcuts come back when Safari reopens: hide them again.
         bridge.onLaunch = { [weak self] in self?.profiles.safariLaunched() }
+        profiles.onWindowFailure = { [weak self] frame in
+            guard let self else { return }
+            if toast == nil { toast = CopyToast() }
+            toast?.show(over: frame, text: CopyToast.profileFailure)
+        }
         profiles.pruneHiddenWindows()
         bridge.onAutomationChange = { [weak self] in self?.updateStatusIcon() }
         keys.setSafariFrontmost(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == SafariBridge.bundleID)

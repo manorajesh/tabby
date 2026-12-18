@@ -92,6 +92,10 @@ personal, and you see everything before you submit.
    size and position, opening one if needed. The outgoing window stays hidden with its tabs,
    scroll positions and media intact. Audio can keep playing.
 
+Opening a window requires tabby’s extension in that profile. If an existing window switches
+but a new one won’t open, check **Safari → Settings → Profiles** for that profile and
+**Safari → Settings → Extensions** for tabby. After an update, quit and reopen Safari if needed.
+
 Profile Shortcuts are on by default. Turn them off or quit tabby to show hidden windows.
 Safari may also show them again on restart. If a shortcut switches desktops, check Mission
 Control shortcuts in System Settings → Keyboard → Keyboard Shortcuts.
