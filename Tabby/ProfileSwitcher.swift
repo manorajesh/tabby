@@ -74,7 +74,24 @@ final class ProfileSwitcher {
 
     // MARK: Switching
 
+    /// The profile pressed most recently, waiting to be switched to.
+    private var pendingNumber: Int?
+
+    /// Presses that come faster than a switch (each is a few Apple Events) don't queue up and
+    /// replay one after another: the switch runs on the next turn of the main loop, by which time
+    /// presses that arrived during the last one have all landed, and only the latest is used.
     func switchTo(number: Int) {
+        let scheduled = pendingNumber != nil
+        pendingNumber = number
+        guard !scheduled else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let number = self.pendingNumber else { return }
+            self.pendingNumber = nil
+            self.perform(number: number)
+        }
+    }
+
+    private func perform(number: Int) {
         let start = DispatchTime.now()
         let list = profiles
         guard number >= 1, number <= list.count else { NSSound.beep(); return }
@@ -86,7 +103,7 @@ final class ProfileSwitcher {
         let current = profile(of: front)
         if let current { windowProfile[front.id] = current }
         log.info("profile switch: \(windows.count) windows, front \(front.id) in \(current ?? "?", privacy: .public), target \(target.id, privacy: .public)")
-        if current == target.id { return }
+        if current == target.id { shownProfile = target.id; return }
 
         if let window = pickWindow(for: target.id, in: windows, excluding: front.id), front.bounds.width > 100 {
             // Show the target in place before hiding the current window, so nothing flashes.
@@ -95,6 +112,7 @@ final class ProfileSwitcher {
             setIndex(window.id, 1)
             hide(front, profile: current)
             hiddenWindows.remove(window.id)
+            shownProfile = target.id
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             let listMs = Double(listed.uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             log.info("profile switch to \(target.id, privacy: .public) in \(ms, privacy: .public)ms (listing windows \(listMs, privacy: .public)ms)")
@@ -143,11 +161,81 @@ final class ProfileSwitcher {
                 if new.bounds != b { self.setBounds(new.id, b) }
                 self.setIndex(new.id, 1)
                 self.hide(front, profile: currentProfile)
+                self.shownProfile = profileID
             } else if tries > 60 {
                 timer.invalidate()
                 log.error("no new window for profile \(profileID, privacy: .public)")
             }
         }
+    }
+
+    /// The profile tabby last switched to: after Safari reopens, its windows stay and the others
+    /// are hidden again.
+    private var shownProfile: String? {
+        get { UserDefaults.standard.string(forKey: "shownProfile") }
+        set { UserDefaults.standard.set(newValue, forKey: "shownProfile") }
+    }
+
+    private var rehideTimer: Timer?
+
+    /// Safari reopens the windows tabby had hidden, visible and under new ids. Once they're back,
+    /// those of other profiles than the one shown are hidden again, and the shown one comes to the
+    /// front. Safari restores windows over a few seconds: the id list is checked every half second
+    /// (one round trip), and windows are listed in full only when it changes, until it has held
+    /// still for two seconds.
+    func safariLaunched() {
+        rehideTimer?.invalidate()
+        windowProfile = [:]
+        lastWindow = [:]
+        let wasHiding = !hiddenWindows.isEmpty
+        hiddenWindows = []   // ids from Safari's last run
+        log.info("Safari opened: was hiding \(wasHiding), shown \(self.shownProfile ?? "?", privacy: .public)")
+        guard wasHiding, Settings.profileShortcuts, let shown = shownProfile else { return }
+        var seen: Set<Int> = [], undecided = false, still = 0, polls = 0
+        rehideTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            polls += 1
+            let ids = Set(self.windowIDs())
+            if ids.isEmpty || (ids == seen && !undecided) {
+                still = ids.isEmpty ? 0 : still + 1
+            } else {
+                seen = ids
+                still = 0
+                undecided = self.hideOthers(than: shown)
+            }
+            if still >= 4 || polls >= 40 { timer.invalidate() }
+        }
+    }
+
+    /// Hides visible windows of other profiles while one of `shown` is visible, and brings that one
+    /// to the front. Returns whether some window's profile couldn't be told yet (its page still
+    /// loading).
+    private func hideOthers(than shown: String) -> Bool {
+        let windows = safariWindows()
+        learnNames(windows)
+        var undecided = false
+        var others: [SafariWindow] = []
+        var keep: SafariWindow?
+        for w in windows where w.visible {
+            guard let p = profile(of: w) else { undecided = true; continue }
+            if p == shown { keep = keep ?? w } else { others.append(w) }
+        }
+        guard let keep, !others.isEmpty else { return undecided || keep == nil }
+        for w in others { hide(w, profile: profile(of: w)) }
+        setIndex(keep.id, 1)
+        log.info("hid \(others.count) restored windows of other profiles after Safari reopened")
+        return undecided
+    }
+
+    /// At launch: forgets hidden windows that no longer exist, and notes which profile is shown if
+    /// that isn't known yet (tabby updated from a version that didn't keep it).
+    func pruneHiddenWindows() {
+        guard !hiddenWindows.isEmpty,
+              !NSRunningApplication.runningApplications(withBundleIdentifier: SafariBridge.bundleID).isEmpty else { return }
+        let windows = safariWindows()
+        guard !windows.isEmpty else { return }   // Safari didn't answer: keep what's known
+        hiddenWindows.formIntersection(windows.map(\.id))
+        if shownProfile == nil, let front = windows.first(where: \.visible) { shownProfile = profile(of: front) }
     }
 
     /// Shows every window tabby hid; used when tabby quits, or profile shortcuts are turned off,

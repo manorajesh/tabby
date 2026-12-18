@@ -14,9 +14,16 @@ final class SafariBridge {
     private(set) var extensionEnabled = false
     var onFrontmostChange: ((Bool) -> Void)?
     var onExtensionStateChange: (() -> Void)?
+    /// Safari has just opened.
+    var onLaunch: (() -> Void)?
 
     init() {
         let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) {
+            [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.bundleIdentifier == Self.bundleID { self?.onLaunch?() }
+        }
         center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
             [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
