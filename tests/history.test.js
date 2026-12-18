@@ -31,7 +31,7 @@ async function setup() {
     vm.runInContext(source, ctx);
     await settle();
     return {
-        events, tabs, updates, sent, timeouts, run: code => vm.runInContext(code, ctx),
+        events, tabs, windows, updates, sent, timeouts, run: code => vm.runInContext(code, ctx),
         create: events["tabs.onCreated"],
         activate: (tabId, windowId = 1) => events["tabs.onActivated"]({ tabId, windowId }),
         ids(windowId = 1) {
@@ -262,4 +262,37 @@ test("closing a window drops its tabs' thumbnails in one message", async () => {
     for (const id of [1, 2, 3, 4]) events["tabs.onRemoved"](id, { windowId: 1, isWindowClosing: true });
     for (const t of timeouts.splice(0)) t.fn();
     assert.deepEqual(sent.filter(m => m.type === "drop").map(m => Array.from(m.tabIds)), [[1, 2, 3, 4]]);
+});
+
+test("window retries stay in the target profile and never duplicate a pending or completed request", async () => {
+    const { events, windows, run } = await setup();
+    run('profile = "work"');
+    const calls = [];
+    let finish;
+    windows.create = options => new Promise(resolve => { calls.push(options); finish = resolve; });
+    const send = (name, profile = "work") => events["port.onMessage"]({
+        name, userInfo: { profile, requestID: "a", left: 42 }
+    });
+    await send("newWindow", "home");
+    assert.equal(calls.length, 0);
+    const pending = send("newWindow");
+    await send("retryNewWindow");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].left, 42);
+    finish();
+    await pending;
+    await send("retryNewWindow");
+    assert.equal(calls.length, 1);
+});
+
+test("a retry can arrive first or recover after both window creation attempts failed", async () => {
+    const { events, windows, run } = await setup();
+    run('profile = "work"');
+    let attempts = 0;
+    windows.create = async () => { if (++attempts <= 2) throw new Error("busy"); };
+    const retry = () => events["port.onMessage"]({ name: "retryNewWindow", userInfo: { profile: "work", requestID: "b" } });
+    await retry();
+    await retry();
+    await retry();
+    assert.equal(attempts, 3);
 });

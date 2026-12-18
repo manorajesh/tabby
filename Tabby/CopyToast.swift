@@ -22,6 +22,7 @@ final class CopyToast: NSPanel {
     private static let inset = NSSize(width: 8, height: 53 + 8)
     private static let holdTime: TimeInterval = 1.1
     static let text = "Copied current URL"
+    static let profileFailure = "Can’t open window. Check tabby in Safari → Settings → Profiles."
     static let markdownText = "Copied Markdown link"
 
     /// The pill fits its message: 200pt for the URL one, wider by however much longer another is.
@@ -30,7 +31,7 @@ final class CopyToast: NSPanel {
         let w = { (s: String) in NSAttributedString(string: s, attributes: [.font: font]).size().width }
         return max(size.width, (size.width + w(text) - w(Self.text)).rounded(.up))
     }
-    private static let widest = [text, markdownText].map(width(for:)).max() ?? size.width
+    private static let widest = [text, markdownText, profileFailure].map(width(for:)).max() ?? size.width
 
     init() {
         let size = Self.size, m = Self.margin
@@ -94,7 +95,7 @@ final class CopyToast: NSPanel {
             withAnimation(appear) { model.shown = true }
         }
         phase = .shown
-        let hide = Timer(timeInterval: Self.holdTime, repeats: false) { [weak self] _ in self?.dismiss() }
+        let hide = Timer(timeInterval: text == Self.profileFailure ? 4 : Self.holdTime, repeats: false) { [weak self] _ in self?.dismiss() }
         RunLoop.main.add(hide, forMode: .common)
         hideTimer = hide
     }
@@ -143,7 +144,7 @@ private struct ToastView: View {
             ZStack {
                 if model.shown {
                     HStack(spacing: 7) {
-                        Image(systemName: "link").font(.system(size: 13, weight: .semibold))
+                        Image(systemName: model.text == CopyToast.profileFailure ? "exclamationmark.triangle" : "link").font(.system(size: 13, weight: .semibold))
                         Text(model.text).font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(.primary)

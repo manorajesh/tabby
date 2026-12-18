@@ -34,6 +34,14 @@ final class ProfileSwitcher {
     /// the extension can't see, like the Start Page, can't be matched by their tabs.
     private var windowProfile: [Int: String] = [:]
 
+    // Files for removed profiles survive in the shared container. Only a report since
+    // Safari launched proves that an extension instance is active in this session.
+    private static var safariStart: Double {
+        let app = NSRunningApplication.runningApplications(withBundleIdentifier: SafariBridge.bundleID).first
+        return (app?.launchDate?.timeIntervalSince1970 ?? 0) * 1000
+    }
+    private var sessionStart = ProfileSwitcher.safariStart
+
     init(store: TabStore, bridge: SafariBridge) {
         self.store = store
         self.bridge = bridge
@@ -44,7 +52,26 @@ final class ProfileSwitcher {
     /// Full Disk Access.)
     var profiles: [Profile] {
         let known = names
-        return order.filter { store.profiles[$0] != nil }.map { Profile(id: $0, name: known[$0]) }
+        let ids = Self.shortcutIDs(order: order, names: known, states: store.profiles, since: sessionStart)
+        return ids.map { Profile(id: $0, name: known[$0]) }
+    }
+
+    /// When Safari gives a profile a new ID, keep its old shortcut. Never guess from
+    /// position alone or merge two live profiles. Keep the original files untouched.
+    static func shortcutIDs(order: [String], names: [String: String], states: [String: ProfileState],
+                            since start: Double) -> [String] {
+        let available = order.filter { states[$0] != nil }
+        var used = Set<String>()
+        return available.compactMap { id in
+            var resolved = id
+            if id != "default", let name = names[id], let state = states[id], state.updatedAt < start {
+                let live = available.filter {
+                    $0 != "default" && names[$0] == name && (states[$0]?.updatedAt ?? 0) >= start
+                }
+                if live.count == 1 { resolved = live[0] }
+            }
+            return used.insert(resolved).inserted ? resolved : nil
+        }
     }
 
     private var savedOrder: [String] { UserDefaults.standard.stringArray(forKey: "profileOrder") ?? [] }
@@ -95,10 +122,19 @@ final class ProfileSwitcher {
         let start = DispatchTime.now()
         let list = profiles
         guard number >= 1, number <= list.count else { NSSound.beep(); return }
-        let target = list[number - 1]
+        let requested = list[number - 1]
+        // A shortcut takes precedence over restoring the previous session.
+        rehideTimer?.invalidate()
+        if openingProfile == requested.id { return }
+        cancelOpening()
         let windows = safariWindows()
         let listed = DispatchTime.now()
         learnNames(windows)
+        // This listing may have identified a replacement for the requested profile.
+        let updated = profiles
+        var target = requested
+        if let name = requested.name, !updated.contains(where: { $0.id == requested.id }),
+           let replacement = updated.first(where: { $0.name == name }) { target = replacement }
         guard let front = windows.first(where: { $0.visible }) else { log.error("no visible Safari window"); return }
         let current = profile(of: front)
         if let current { windowProfile[front.id] = current }
@@ -117,7 +153,7 @@ final class ProfileSwitcher {
             let listMs = Double(listed.uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             log.info("profile switch to \(target.id, privacy: .public) in \(ms, privacy: .public)ms (listing windows \(listMs, privacy: .public)ms)")
         } else {
-            createWindow(for: target.id, like: front, currentProfile: current)
+            createWindow(for: target, like: front, currentProfile: current, known: Set(windows.map(\.id)))
         }
     }
 
@@ -135,36 +171,85 @@ final class ProfileSwitcher {
         if let profile { lastWindow[profile] = window.id }
     }
 
-    /// Asks the target profile's extension to open a window where the current one is, then hides
-    /// the current window once the new one is in front.
-    private func createWindow(for profileID: String, like front: SafariWindow, currentProfile: String?) {
+    private var openingProfile: String?
+    private var openingTimer: Timer?
+    var onWindowFailure: ((NSRect) -> Void)?
+
+    private func cancelOpening() {
+        openingTimer?.invalidate()
+        openingTimer = nil
+        openingProfile = nil
+    }
+
+    /// A profile's native messaging port may still be reconnecting. Retry the same request
+    /// while waiting for Safari. Older extensions ignore the retry command.
+    struct WindowRequest {
+        private var retries = 0
+        enum Action { case wait, retry, timeout }
+
+        mutating func action(after seconds: TimeInterval) -> Action {
+            if seconds >= 6 { return .timeout }
+            let delays = [0.6, 2.5, 4.5]
+            guard retries < delays.count, seconds >= delays[retries] else { return .wait }
+            retries += 1
+            return .retry
+        }
+    }
+
+    private func createWindow(for target: Profile, like front: SafariWindow, currentProfile: String?, known: Set<Int>) {
         let b = front.bounds
         guard b.width > 100, b.height > 100 else { log.error("bad front window bounds \(b.debugDescription, privacy: .public)"); return }
-        SFSafariApplication.dispatchMessage(
-            withName: "newWindow", toExtensionWithIdentifier: Shared.extensionBundleID,
-            userInfo: ["profile": profileID, "left": Int(b.minX), "top": Int(b.minY),
-                       "width": Int(b.width), "height": Int(b.height)]
-        ) { error in
-            if let error { log.error("dispatch newWindow failed: \(error.localizedDescription, privacy: .public)") }
+        let info: [String: Any] = ["profile": target.id, "requestID": UUID().uuidString,
+                                   "left": Int(b.minX), "top": Int(b.minY),
+                                   "width": Int(b.width), "height": Int(b.height)]
+        func send(_ name: String) {
+            SFSafariApplication.dispatchMessage(withName: name, toExtensionWithIdentifier: Shared.extensionBundleID,
+                                                userInfo: info) { error in
+                if let error { log.error("dispatch newWindow failed: \(error.localizedDescription, privacy: .public)") }
+            }
         }
-        let known = Set(windowIDs())
-        var tries = 0
-        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
+
+        // A hidden window might have been closed since the previous switch.
+        let hidden = hiddenWindows
+        if !hidden.isSubset(of: known) { hiddenWindows = hidden.intersection(known) }
+        openingProfile = target.id
+        let start = ProcessInfo.processInfo.systemUptime
+        var request = WindowRequest()
+        send("newWindow")
+        openingTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
-            tries += 1
-            // One round trip per check; the full listing only once a new window shows up.
-            if self.windowIDs().contains(where: { !known.contains($0) }),
-               let new = self.safariWindows().first(where: { $0.visible && !known.contains($0.id) }) {
-                timer.invalidate()
-                self.windowProfile[new.id] = profileID
-                if let name = new.profileName, self.names[profileID] != name { self.names[profileID] = name }
+            let ids = self.windowIDs()
+            let appeared = ids.contains { !known.contains($0) }
+            if appeared, let new = self.safariWindows().first(where: {
+                guard $0.visible, !known.contains($0.id) else { return false }
+                if let name = target.name, let actual = $0.profileName { return name == actual }
+                if let id = self.profileByTabs($0) { return id == target.id }
+                return target.name == nil
+            }) {
+                self.cancelOpening()
+                self.windowProfile[new.id] = target.id
+                if let name = new.profileName, self.names[target.id] != name { self.names[target.id] = name }
                 if new.bounds != b { self.setBounds(new.id, b) }
                 self.setIndex(new.id, 1)
                 self.hide(front, profile: currentProfile)
-                self.shownProfile = profileID
-            } else if tries > 60 {
-                timer.invalidate()
-                log.error("no new window for profile \(profileID, privacy: .public)")
+                self.shownProfile = target.id
+                return
+            }
+            // Poll quickly for the normal case, then back off while the port reconnects.
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            if elapsed > 0.5 { timer.fireDate = Date(timeIntervalSinceNow: 0.25) }
+            switch request.action(after: elapsed) {
+            case .wait: break
+            case .retry:
+                if !appeared && ids.contains(front.id) {
+                    log.info("retrying profile window request")
+                    send("retryNewWindow")
+                }
+            case .timeout:
+                self.cancelOpening()
+                log.error("no new window for profile \(target.id, privacy: .public)")
+                self.bridge.refreshExtensionState()
+                self.onWindowFailure?(front.cocoaFrame)
             }
         }
     }
@@ -184,6 +269,8 @@ final class ProfileSwitcher {
     /// (one round trip), and windows are listed in full only when it changes, until it has held
     /// still for two seconds.
     func safariLaunched() {
+        sessionStart = Self.safariStart
+        cancelOpening()
         rehideTimer?.invalidate()
         windowProfile = [:]
         lastWindow = [:]
@@ -241,6 +328,7 @@ final class ProfileSwitcher {
     /// Shows every window tabby hid; used when tabby quits, or profile shortcuts are turned off,
     /// so no window stays hidden.
     func restoreHiddenWindows() {
+        cancelOpening()
         guard !hiddenWindows.isEmpty else { return }
         let windows = safariWindows()
         let existing = Set(windows.map(\.id))
@@ -256,7 +344,7 @@ final class ProfileSwitcher {
     /// profile's windows; falls back to the profile name in the window title.
     private func profile(of window: SafariWindow) -> String? {
         if let id = windowProfile[window.id] ?? profileByTabs(window) { return id }
-        if let name = window.profileName { return names.first(where: { $0.value == name })?.key }
+        if let name = window.profileName { return profiles.first(where: { $0.name == name })?.id }
         return nil
     }
 
@@ -275,7 +363,9 @@ final class ProfileSwitcher {
     private func profileByTabs(_ window: SafariWindow) -> String? {
         guard !window.url.isEmpty else { return nil }
         let matches = store.profiles.filter { _, state in
-            state.windows.contains { !$0.tabs.isEmpty && $0.tabs[0].url == window.url && $0.tabs[0].title == window.tabTitle }
+            state.updatedAt >= sessionStart && state.windows.contains {
+                $0.tabs.first?.url == window.url && $0.tabs.first?.title == window.tabTitle
+            }
         }
         return matches.count == 1 ? matches.first?.key : nil
     }

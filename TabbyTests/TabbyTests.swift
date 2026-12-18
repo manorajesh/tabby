@@ -237,3 +237,45 @@ final class MarkdownLinkTests: XCTestCase {
         XCTAssertEqual(MarkdownLink.make(title: "x", url: "https://x.org/a b<c>"), "[x](<https://x.org/a b%3Cc%3E>)")
     }
 }
+
+final class WindowRequestTests: XCTestCase {
+    func testRetriesSpanPortReconnectAndStopAtDeadline() {
+        var request = ProfileSwitcher.WindowRequest()
+        XCTAssertEqual(request.action(after: 0.05), .wait)
+        XCTAssertEqual(request.action(after: 0.6), .retry)
+        XCTAssertEqual(request.action(after: 0.65), .wait)
+        XCTAssertEqual(request.action(after: 2.5), .retry)
+        XCTAssertEqual(request.action(after: 4.5), .retry)
+        XCTAssertEqual(request.action(after: 5.5), .wait)
+        XCTAssertEqual(request.action(after: 6), .timeout)
+    }
+
+    func testLatePollDoesNotSendAnotherRequest() {
+        var request = ProfileSwitcher.WindowRequest()
+        XCTAssertEqual(request.action(after: 7), .timeout)
+    }
+}
+
+final class ProfileShortcutTests: XCTestCase {
+    private func shortcuts(old: Double, newName: String?) -> [String] {
+        let ids = ["default", "old", "other", "new"]
+        let states = Dictionary(uniqueKeysWithValues: ids.map { id in
+            (id, ProfileState(profile: id, focusedWindowId: -1, focusedAt: 0,
+                              updatedAt: id == "old" ? old : 200, windows: []))
+        })
+        var names = ["old": "Work"]
+        names["new"] = newName
+        return ProfileSwitcher.shortcutIDs(order: ids, names: names, states: states, since: 100)
+    }
+
+    func testReplacementKeepsShortcutAndDoesNotShiftOtherProfiles() {
+        XCTAssertEqual(shortcuts(old: 50, newName: "Work"), ["default", "new", "other"])
+    }
+
+    func testDoesNotGuessFromOrderOrMergeActiveProfiles() {
+        let all = ["default", "old", "other", "new"]
+        XCTAssertEqual(shortcuts(old: 50, newName: nil), all)
+        XCTAssertEqual(shortcuts(old: 50, newName: "Personal"), all)
+        XCTAssertEqual(shortcuts(old: 150, newName: "Work"), all)
+    }
+}
