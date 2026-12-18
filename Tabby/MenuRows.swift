@@ -17,11 +17,11 @@ enum MenuMetrics {
 /// Status tints: the system green and red, softened and a little dim, so they read as status
 /// rather than alarm.
 enum StatusColor {
-    static let good = NSColor(name: nil) { appearance in
+    static let good = NSColor(name: nil) { @Sendable appearance in
         appearance.isDark ? NSColor(srgbRed: 0.45, green: 0.74, blue: 0.52, alpha: 0.9)
             : NSColor(srgbRed: 0.22, green: 0.55, blue: 0.32, alpha: 0.9)
     }
-    static let bad = NSColor(name: nil) { appearance in
+    static let bad = NSColor(name: nil) { @Sendable appearance in
         appearance.isDark ? NSColor(srgbRed: 0.86, green: 0.47, blue: 0.44, alpha: 0.9)
             : NSColor(srgbRed: 0.72, green: 0.27, blue: 0.24, alpha: 0.9)
     }
@@ -482,7 +482,7 @@ final class ProfileOrderView: NSView {
             ctx.duration = 0.15
             d.chip.animator().frame = slot(d.at)
         } completionHandler: {
-            d.chip.isLifted = false
+            MainActor.assumeIsolated { d.chip.isLifted = false }
         }
         if d.at != d.from {
             names.insert(names.remove(at: d.from), at: d.at)

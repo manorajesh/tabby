@@ -1,7 +1,7 @@
 import Foundation
 
 /// Constants and models shared by Tabby.app and the Safari web extension's native handler.
-enum Shared {
+nonisolated enum Shared {
     static let appGroup = "48Y89F7LDM.dev.mano.tabby"
     static let appBundleID = "dev.mano.tabby"
     static let extensionBundleID = "dev.mano.tabby.extension"
@@ -57,7 +57,7 @@ enum Shared {
 }
 
 /// One tab as reported by the extension.
-struct TabInfo: Codable, Equatable {
+nonisolated struct TabInfo: Codable, Equatable {
     var id: Int
     var title: String
     var url: String
@@ -72,13 +72,13 @@ struct TabInfo: Codable, Equatable {
 }
 
 /// Most-recently-used tabs of one Safari window; `tabs[0]` is the active tab.
-struct WindowState: Codable, Equatable {
+nonisolated struct WindowState: Codable, Equatable {
     var id: Int
     var tabs: [TabInfo]
 }
 
 /// Everything one Safari profile's extension instance knows, written as `state/<profile>.json`.
-struct ProfileState: Codable, Equatable {
+nonisolated struct ProfileState: Codable, Equatable {
     var profile: String
     var focusedWindowId: Int
     var focusedAt: Double

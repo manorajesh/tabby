@@ -1,8 +1,16 @@
 import Foundation
 
-/// User settings, kept in the app's defaults. Changes post `Settings.changed`.
+/// User settings, kept in the app's defaults. Changes post `Settings.Changed`.
 enum Settings {
-    static let changed = Notification.Name("dev.mano.tabby.settings-changed")
+    /// Posted on the main actor after any setting changes.
+    struct Changed: NotificationCenter.MainActorMessage {
+        typealias Subject = AnyObject
+        static var name: Notification.Name { Notification.Name("dev.mano.tabby.settings-changed") }
+    }
+
+    static func observe(_ observer: @escaping @MainActor (Changed) -> Void) -> NotificationCenter.ObservationToken {
+        NotificationCenter.default.addObserver(for: Changed.self, using: observer)
+    }
 
     /// How many recent tabs the switcher offers.
     static let historyRange = 2...16
@@ -17,7 +25,7 @@ enum Settings {
             let v = min(max(newValue, historyRange.lowerBound), historyRange.upperBound)
             guard v != historySize else { return }
             UserDefaults.standard.set(v, forKey: "historySize")
-            NotificationCenter.default.post(name: changed, object: nil)
+            NotificationCenter.default.post(Changed())
         }
     }
 
@@ -27,7 +35,7 @@ enum Settings {
         set {
             guard newValue != profileShortcuts else { return }
             UserDefaults.standard.set(newValue, forKey: "profileShortcuts")
-            NotificationCenter.default.post(name: changed, object: nil)
+            NotificationCenter.default.post(Changed())
         }
     }
 
@@ -37,7 +45,7 @@ enum Settings {
         set {
             guard newValue != animateSwitcher else { return }
             UserDefaults.standard.set(newValue, forKey: "animateSwitcher")
-            NotificationCenter.default.post(name: changed, object: nil)
+            NotificationCenter.default.post(Changed())
         }
     }
 
@@ -47,7 +55,7 @@ enum Settings {
         set {
             guard newValue != copyLinkShortcut else { return }
             UserDefaults.standard.set(newValue, forKey: "copyLinkShortcut")
-            NotificationCenter.default.post(name: changed, object: nil)
+            NotificationCenter.default.post(Changed())
         }
     }
 
@@ -57,7 +65,7 @@ enum Settings {
         set {
             guard newValue != autoPictureInPicture else { return }
             Shared.autoPictureInPicture = newValue
-            NotificationCenter.default.post(name: changed, object: nil)
+            NotificationCenter.default.post(Changed())
         }
     }
 
@@ -67,7 +75,7 @@ enum Settings {
         set {
             guard newValue != automaticUpdateChecks else { return }
             UserDefaults.standard.set(newValue, forKey: "automaticUpdateChecks")
-            NotificationCenter.default.post(name: changed, object: nil)
+            NotificationCenter.default.post(Changed())
         }
     }
 
@@ -83,7 +91,7 @@ enum Settings {
             let v = min(max((newValue * 100).rounded() / 100, overlayScaleRange.lowerBound), overlayScaleRange.upperBound)
             guard v != overlayScale else { return }
             UserDefaults.standard.set(v, forKey: "overlayScale")
-            NotificationCenter.default.post(name: changed, object: nil)
+            NotificationCenter.default.post(Changed())
         }
     }
 }

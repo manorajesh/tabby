@@ -1,105 +1,101 @@
 import AppKit
-import XCTest
+import Testing
 @testable import tabby
 
 /// The updater compares dotted versions; a wrong answer means offering a downgrade, or never updating.
-final class VersionTests: XCTestCase {
-    func testNewerVersions() {
-        XCTAssertTrue(Updater.isNewer("1.5.1", than: "1.5.0"))
-        XCTAssertTrue(Updater.isNewer("1.10.0", than: "1.9.9"))
-        XCTAssertTrue(Updater.isNewer("2.0", than: "1.99.99"))
-        XCTAssertTrue(Updater.isNewer("1.5.0.1", than: "1.5"))
+@MainActor struct VersionTests {
+    @Test(arguments: [("1.5.1", "1.5.0"), ("1.10.0", "1.9.9"), ("2.0", "1.99.99"), ("1.5.0.1", "1.5")])
+    func newer(_ version: String, than current: String) {
+        #expect(Updater.isNewer(version, than: current))
     }
 
-    func testSameOrOlderVersions() {
-        XCTAssertFalse(Updater.isNewer("1.5.0", than: "1.5.0"))
-        XCTAssertFalse(Updater.isNewer("1.5", than: "1.5.0"))
-        XCTAssertFalse(Updater.isNewer("1.4.9", than: "1.5.0"))
-        XCTAssertFalse(Updater.isNewer("1.9.9", than: "1.10.0"))
+    @Test(arguments: [("1.5.0", "1.5.0"), ("1.5", "1.5.0"), ("1.4.9", "1.5.0"), ("1.9.9", "1.10.0")])
+    func sameOrOlder(_ version: String, than current: String) {
+        #expect(!Updater.isNewer(version, than: current))
     }
 }
 
 /// The switcher's grid: one row while cards stay big, a centred short last row otherwise.
-final class SwitcherLayoutTests: XCTestCase {
+@MainActor struct SwitcherLayoutTests {
     private let metrics = OverlayPanel.Metrics(user: 1)
 
-    func testOneRowWhenThereIsRoom() {
+    @Test func oneRowWhenThereIsRoom() {
         let grid = metrics.grid(count: 5, in: NSSize(width: 1600, height: 1000))
-        XCTAssertEqual(grid.rows, 1)
-        XCTAssertEqual(grid.columns, 5)
-        XCTAssertEqual(grid.cardWidth, metrics.maxCardWidth.rounded(.down))
+        #expect(grid.rows == 1)
+        #expect(grid.columns == 5)
+        #expect(grid.cardWidth == metrics.maxCardWidth.rounded(.down))
     }
 
-    func testRowsWhenNarrow() {
+    @Test func rowsWhenNarrow() {
         let grid = metrics.grid(count: 16, in: NSSize(width: 900, height: 1000))
-        XCTAssertGreaterThan(grid.rows, 1)
-        XCTAssertGreaterThanOrEqual(grid.rows * grid.columns, 16)
-        XCTAssertLessThan((grid.rows - 1) * grid.columns, 16, "no empty rows")
-        XCTAssertGreaterThanOrEqual(grid.cardWidth, metrics.minCardWidth)
+        #expect(grid.rows > 1)
+        #expect(grid.rows * grid.columns >= 16)
+        #expect((grid.rows - 1) * grid.columns < 16, "no empty rows")
+        #expect(grid.cardWidth >= metrics.minCardWidth)
     }
 
-    func testCardsNeverShrinkBelowTheMinimum() {
+    @Test func cardsNeverShrinkBelowTheMinimum() {
         let grid = metrics.grid(count: 16, in: NSSize(width: 200, height: 150))
-        XCTAssertEqual(grid.cardWidth, metrics.minCardWidth)
+        #expect(grid.cardWidth == metrics.minCardWidth)
     }
 
-    func testRowRangesAndCentredLastRow() {
+    @Test func rowRangesAndCentredLastRow() {
         let layout = SwitcherLayout(metrics: metrics, count: 7, grid: (rows: 2, columns: 4, cardWidth: 150))
-        XCTAssertEqual(layout.rowRanges, [0..<4, 4..<7])
+        #expect(layout.rowRanges == [0..<4, 4..<7])
         let frames = layout.cardFrames
-        XCTAssertEqual(frames.count, 7)
+        #expect(frames.count == 7)
         // The short row is inset by half a card on each side.
-        XCTAssertEqual(frames[4].minX - frames[0].minX, 75, accuracy: 0.001)
-        XCTAssertEqual(frames[4].minY - frames[0].minY, layout.cardHeight, accuracy: 0.001)
+        #expect(abs(frames[4].minX - frames[0].minX - 75) < 0.001)
+        #expect(abs(frames[4].minY - frames[0].minY - layout.cardHeight) < 0.001)
         // Cards sit edge to edge.
-        XCTAssertEqual(frames[1].minX, frames[0].maxX, accuracy: 0.001)
-        XCTAssertEqual(layout.size.width, 2 * metrics.outerPadding + 4 * 150, accuracy: 0.001)
+        #expect(abs(frames[1].minX - frames[0].maxX) < 0.001)
+        #expect(abs(layout.size.width - (2 * metrics.outerPadding + 4 * 150)) < 0.001)
     }
 }
 
 /// Profile names come from Safari's window titles, "name — page".
-final class ProfileTitleTests: XCTestCase {
-    private func window(title: String, tab: String) -> ProfileSwitcher.SafariWindow {
-        ProfileSwitcher.SafariWindow(id: 1, title: title, bounds: .zero, visible: true, url: "", tabTitle: tab)
+@MainActor struct ProfileTitleTests {
+    private func window(title: String, tab: String) -> SafariWindow {
+        SafariWindow(id: 1, title: title, bounds: .zero, visible: true, url: "", tabTitle: tab)
     }
 
-    func testProfileNameFromTitle() {
-        XCTAssertEqual(window(title: "me — Example Domain", tab: "Example Domain").profileName, "me")
-        XCTAssertEqual(window(title: "Work Stuff — A — B", tab: "A — B").profileName, "Work Stuff")
+    @Test func profileNameFromTitle() {
+        #expect(window(title: "me — Example Domain", tab: "Example Domain").profileName == "me")
+        #expect(window(title: "Work Stuff — A — B", tab: "A — B").profileName == "Work Stuff")
     }
 
-    func testNoProfileName() {
+    @Test func noProfileName() {
         // One profile only: Safari shows just the page title.
-        XCTAssertNil(window(title: "Example Domain", tab: "Example Domain").profileName)
-        XCTAssertNil(window(title: "me — Example", tab: "").profileName)
-        XCTAssertNil(window(title: " — Example", tab: "Example").profileName)
+        #expect(window(title: "Example Domain", tab: "Example Domain").profileName == nil)
+        #expect(window(title: "me — Example", tab: "").profileName == nil)
+        #expect(window(title: " — Example", tab: "Example").profileName == nil)
     }
 
-    func testBoundsDescriptors() {
+    @Test func boundsDescriptors() throws {
         // A list, {left, top, right, bottom}, as Safari's bounds coerce to.
         let list = NSAppleEventDescriptor.list()
         for (i, v) in [10, 20, 810, 620].enumerated() { list.insert(NSAppleEventDescriptor(int32: Int32(v)), at: i + 1) }
-        XCTAssertEqual(ProfileSwitcher.rect(list), CGRect(x: 10, y: 20, width: 800, height: 600))
+        #expect(SafariEvents.rect(list) == CGRect(x: 10, y: 20, width: 800, height: 600))
         // A QuickDraw rectangle, (top, left, bottom, right).
         var edges: [Int16] = [20, 10, 620, 810]
-        let qd = NSAppleEventDescriptor(descriptorType: typeQDRectangle, bytes: &edges, length: 8)!
-        XCTAssertEqual(ProfileSwitcher.rect(qd), CGRect(x: 10, y: 20, width: 800, height: 600))
+        let qd = try #require(NSAppleEventDescriptor(descriptorType: typeQDRectangle, bytes: &edges, length: 8))
+        #expect(SafariEvents.rect(qd) == CGRect(x: 10, y: 20, width: 800, height: 600))
     }
 }
 
 /// "Switched tabs N times" never overstates when it abbreviates.
-final class SwitchCounterTests: XCTestCase {
-    func testAbbreviationRoundsDown() throws {
-        try XCTSkipUnless(Locale.current.decimalSeparator == ".", "formats depend on the locale")
-        XCTAssertEqual(SwitchCounter.abbreviated(1_234_999, decimals: 3), "1.234 mil")
-        XCTAssertEqual(SwitchCounter.abbreviated(1_999, decimals: 0), "1k")
-        XCTAssertEqual(SwitchCounter.abbreviated(999), SwitchCounter.exact(999))
-        XCTAssertEqual(SwitchCounter.abbreviated(2_500_000_000, decimals: 1), "2.5 bil")
+@MainActor struct SwitchCounterTests {
+    @Test(.enabled(if: Locale.current.decimalSeparator == ".", "formats depend on the locale"))
+    func abbreviationRoundsDown() {
+        #expect(SwitchCounter.abbreviated(1_234_999, decimals: 3) == "1.234 mil")
+        #expect(SwitchCounter.abbreviated(1_999, decimals: 0) == "1k")
+        #expect(SwitchCounter.abbreviated(999) == SwitchCounter.exact(999))
+        #expect(SwitchCounter.abbreviated(2_500_000_000, decimals: 1) == "2.5 bil")
     }
 }
 
 /// The glass tint follows the page behind the switcher.
-final class GlassTests: XCTestCase {
+@MainActor struct GlassTests {
     private func image(gray: CGFloat) -> CGImage {
         let ctx = CGContext(data: nil, width: 32, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
@@ -108,38 +104,38 @@ final class GlassTests: XCTestCase {
         return ctx.makeImage()!
     }
 
-    func testLightness() {
-        XCTAssertEqual(Glass.lightness(of: image(gray: 0)), 0)
-        XCTAssertEqual(Glass.lightness(of: image(gray: 1)), 1)
+    @Test func lightness() {
+        #expect(Glass.lightness(of: image(gray: 0)) == 0)
+        #expect(Glass.lightness(of: image(gray: 1)) == 1)
         let mid = Glass.lightness(of: image(gray: 0.55))
-        XCTAssertGreaterThan(mid, 0.4)
-        XCTAssertLessThan(mid, 0.6)
+        #expect(mid > 0.4 && mid < 0.6)
     }
 
-    func testMix() {
-        XCTAssertEqual(Glass.mix(0.5, 0.16, 0), 0.5)
-        XCTAssertEqual(Glass.mix(0.5, 0.16, 1), 0.16, accuracy: 1e-9)
+    @Test func mix() {
+        #expect(Glass.mix(0.5, 0.16, 0) == 0.5)
+        #expect(abs(Glass.mix(0.5, 0.16, 1) - 0.16) < 1e-9)
     }
 }
 
 /// Raw Apple Events are built by hand; the four-character codes must come out right.
-final class AppleEventTests: XCTestCase {
-    func testFourCharCodes() {
-        XCTAssertEqual(SafariBridge.code("core"), 0x636F_7265)
-        XCTAssertEqual(SafariBridge.code("ID  "), 0x4944_2020)
+@MainActor struct AppleEventTests {
+    @Test func fourCharCodes() {
+        #expect(SafariEvents.code("core") == 0x636F_7265)
+        #expect(SafariEvents.code("ID  ") == 0x4944_2020)
     }
 
-    func testPropertySpecifier() {
-        let window = SafariBridge.specifier("cwin", form: "indx", data: NSAppleEventDescriptor(int32: 1), in: .null())
-        let url = SafariBridge.property("pURL", of: window)
-        XCTAssertEqual(url.descriptorType, typeObjectSpecifier)
-        XCTAssertEqual(url.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue, SafariBridge.code("pURL"))
-        XCTAssertEqual(url.forKeyword(AEKeyword(keyAEContainer))?.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue,
-                       SafariBridge.code("cwin"))
+    @Test func propertySpecifier() {
+        let window = SafariEvents.specifier("cwin", form: "indx", data: NSAppleEventDescriptor(int32: 1), in: .null())
+        let url = SafariEvents.property("pURL", of: window)
+        #expect(url.descriptorType == typeObjectSpecifier)
+        #expect(url.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == SafariEvents.code("pURL"))
+        #expect(url.forKeyword(AEKeyword(keyAEContainer))?.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue
+                == SafariEvents.code("cwin"))
     }
 }
 
-final class TabStoreTests: XCTestCase {
+/// Which window's history the switcher shows, and the optimistic edits made before Safari reports back.
+@MainActor struct TabStoreTests {
     private func tab(_ id: Int, _ title: String, index: Int) -> TabInfo {
         TabInfo(id: id, title: title, url: "https://example.com/\(id)", index: index)
     }
@@ -157,106 +153,118 @@ final class TabStoreTests: XCTestCase {
         ])
     }
 
-    func testContextMatchesTheWindowTitle() throws {
+    @Test func contextMatchesTheWindowTitle() throws {
         let store = store()
-        let maps = try XCTUnwrap(store.context(windowTitle: "Maps"))
-        XCTAssertEqual(maps.profile, "me")
-        XCTAssertEqual(maps.windowId, 2)
-        let tickets = try XCTUnwrap(store.context(windowTitle: "Tickets"))
-        XCTAssertEqual(tickets.profile, "work")
-        XCTAssertEqual(tickets.tabs.map(\.id), [30, 31])
+        let maps = try #require(store.context(windowTitle: "Maps"))
+        #expect(maps.profile == "me")
+        #expect(maps.windowId == 2)
+        let tickets = try #require(store.context(windowTitle: "Tickets"))
+        #expect(tickets.profile == "work")
+        #expect(tickets.tabs.map(\.id) == [30, 31])
     }
 
-    func testContextFallsBackToTheMostRecentlyFocusedWindow() throws {
-        let store = store()
-        for title in [nil, "", "Not a tab"] {
-            let context = try XCTUnwrap(store.context(windowTitle: title))
-            XCTAssertEqual(context.profile, "me")
-            XCTAssertEqual(context.windowId, 1)
-        }
-        XCTAssertNil(TabStore(states: []).context(windowTitle: "Mail"))
+    @Test(arguments: [nil, "", "Not a tab"])
+    func contextFallsBackToTheMostRecentlyFocusedWindow(title: String?) throws {
+        let context = try #require(store().context(windowTitle: title))
+        #expect(context.profile == "me")
+        #expect(context.windowId == 1)
     }
 
-    func testMarkClosedDropsTheTabAndShiftsLaterIndices() {
+    @Test func noContextWithoutState() {
+        #expect(TabStore(states: []).context(windowTitle: "Mail") == nil)
+    }
+
+    @Test func markClosedDropsTheTabAndShiftsLaterIndices() {
         let store = store()
         store.markClosed(profile: "me", windowId: 1, tabID: 12)
         let tabs = store.tabs(profile: "me", windowId: 1) ?? []
-        XCTAssertEqual(tabs.map(\.id), [10, 11])
-        XCTAssertEqual(tabs.map(\.index), [0, 1])
+        #expect(tabs.map(\.id) == [10, 11])
+        #expect(tabs.map(\.index) == [0, 1])
         store.markClosed(profile: "me", windowId: 1, tabID: 99)
         store.markClosed(profile: "nobody", windowId: 1, tabID: 10)
-        XCTAssertEqual(store.tabs(profile: "me", windowId: 1)?.map(\.id), [10, 11])
+        #expect(store.tabs(profile: "me", windowId: 1)?.map(\.id) == [10, 11])
     }
 
-    func testMarkActivatedMovesTheTabToTheFront() {
+    @Test func markActivatedMovesTheTabToTheFront() {
         let store = store()
         store.markActivated(profile: "me", windowId: 1, tabID: 12)
-        XCTAssertEqual(store.tabs(profile: "me", windowId: 1)?.map(\.id), [12, 10, 11])
-        XCTAssertEqual(store.tabs(profile: "me", windowId: 2)?.map(\.id), [20, 21])
+        #expect(store.tabs(profile: "me", windowId: 1)?.map(\.id) == [12, 10, 11])
+        #expect(store.tabs(profile: "me", windowId: 2)?.map(\.id) == [20, 21])
     }
 
-    func testMarkMuted() {
+    @Test func markMuted() {
         let store = store()
         store.markMuted(profile: "work", windowId: 3, tabID: 31, muted: true)
-        XCTAssertEqual(store.tabs(profile: "work", windowId: 3)?.map(\.muted), [nil, true])
+        #expect(store.tabs(profile: "work", windowId: 3)?.map(\.muted) == [nil, true])
         store.markMuted(profile: "work", windowId: 3, tabID: 31, muted: false)
-        XCTAssertEqual(store.tabs(profile: "work", windowId: 3)?.map(\.muted), [nil, false])
+        #expect(store.tabs(profile: "work", windowId: 3)?.map(\.muted) == [nil, false])
     }
 }
 
-final class SwitcherCardTests: XCTestCase {
-    func testWhatVoiceOverReads() {
+/// What VoiceOver reads for a card.
+@MainActor struct SwitcherCardTests {
+    @Test func spoken() {
         var tab = TabInfo(id: 1, title: "Radio", url: "https://example.com", index: 0)
-        XCTAssertEqual(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken, "Radio")
+        #expect(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken == "Radio")
         tab.audible = true
-        XCTAssertEqual(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken, "Radio, playing audio")
+        #expect(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken == "Radio, playing audio")
         tab.muted = true
-        XCTAssertEqual(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken, "Radio, muted")
+        #expect(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken == "Radio, muted")
         tab.title = ""
-        XCTAssertEqual(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken, "example.com, muted")
+        #expect(SwitcherCard(tab: tab, thumbnail: nil, favicon: nil).spoken == "example.com, muted")
     }
 }
 
-final class MarkdownLinkTests: XCTestCase {
-    func testPlainLink() {
-        XCTAssertEqual(MarkdownLink.make(title: "Example", url: "https://example.com/a"), "[Example](https://example.com/a)")
-    }
-
-    func testEscapesBracketsAndBackslashes() {
-        XCTAssertEqual(MarkdownLink.make(title: "a [b] \\ c", url: "https://x.org"), "[a \\[b\\] \\\\ c](https://x.org)")
-    }
-
-    func testUntitledUsesTheURLAndNewlinesBecomeSpaces() {
-        XCTAssertEqual(MarkdownLink.make(title: "  ", url: "https://x.org"), "[https://x.org](https://x.org)")
-        XCTAssertEqual(MarkdownLink.make(title: "one\ntwo", url: "https://x.org"), "[one two](https://x.org)")
-    }
-
-    func testURLsWithSpacesOrParenthesesGoInAngleBrackets() {
-        XCTAssertEqual(MarkdownLink.make(title: "Wiki", url: "https://en.wikipedia.org/wiki/Tab_(GUI)"),
-                       "[Wiki](<https://en.wikipedia.org/wiki/Tab_(GUI)>)")
-        XCTAssertEqual(MarkdownLink.make(title: "x", url: "https://x.org/a b<c>"), "[x](<https://x.org/a b%3Cc%3E>)")
+/// ⌥⇧⌘C's `[title](url)`, safe to paste into Markdown.
+@MainActor struct MarkdownLinkTests {
+    @Test(arguments: [
+        ("Example", "https://example.com/a", "[Example](https://example.com/a)"),
+        // Brackets and backslashes in the title are escaped.
+        ("a [b] \\ c", "https://x.org", "[a \\[b\\] \\\\ c](https://x.org)"),
+        // An untitled page shows its URL; newlines become spaces.
+        ("  ", "https://x.org", "[https://x.org](https://x.org)"),
+        ("one\ntwo", "https://x.org", "[one two](https://x.org)"),
+        // URLs with spaces or parentheses go in angle brackets.
+        ("Wiki", "https://en.wikipedia.org/wiki/Tab_(GUI)", "[Wiki](<https://en.wikipedia.org/wiki/Tab_(GUI)>)"),
+        ("x", "https://x.org/a b<c>", "[x](<https://x.org/a b%3Cc%3E>)"),
+    ])
+    func make(title: String, url: String, expected: String) {
+        #expect(MarkdownLink.make(title: title, url: url) == expected)
     }
 }
 
-final class WindowRequestTests: XCTestCase {
-    func testRetriesSpanPortReconnectAndStopAtDeadline() {
+/// Settings changes reach observers at once, on the main actor.
+@MainActor struct SettingsTests {
+    @Test func changesAreObservedSynchronously() {
+        var seen = 0
+        let token = Settings.observe { _ in seen += 1 }
+        defer { NotificationCenter.default.removeObserver(token) }
+        NotificationCenter.default.post(Settings.Changed())
+        #expect(seen == 1)
+        NotificationCenter.default.post(Settings.Changed())
+        #expect(seen == 2)
+    }
+}
+
+@MainActor struct WindowRequestTests {
+    @Test func retriesSpanPortReconnectAndStopAtDeadline() {
         var request = ProfileSwitcher.WindowRequest()
-        XCTAssertEqual(request.action(after: 0.05), .wait)
-        XCTAssertEqual(request.action(after: 0.6), .retry)
-        XCTAssertEqual(request.action(after: 0.65), .wait)
-        XCTAssertEqual(request.action(after: 2.5), .retry)
-        XCTAssertEqual(request.action(after: 4.5), .retry)
-        XCTAssertEqual(request.action(after: 5.5), .wait)
-        XCTAssertEqual(request.action(after: 6), .timeout)
+        #expect(request.action(after: .milliseconds(50)) == .wait)
+        #expect(request.action(after: .milliseconds(600)) == .retry)
+        #expect(request.action(after: .milliseconds(650)) == .wait)
+        #expect(request.action(after: .milliseconds(2500)) == .retry)
+        #expect(request.action(after: .milliseconds(4500)) == .retry)
+        #expect(request.action(after: .milliseconds(5500)) == .wait)
+        #expect(request.action(after: .milliseconds(6000)) == .timeout)
     }
 
-    func testLatePollDoesNotSendAnotherRequest() {
+    @Test func latePollDoesNotSendAnotherRequest() {
         var request = ProfileSwitcher.WindowRequest()
-        XCTAssertEqual(request.action(after: 7), .timeout)
+        #expect(request.action(after: .milliseconds(7000)) == .timeout)
     }
 }
 
-final class ProfileShortcutTests: XCTestCase {
+@MainActor struct ProfileShortcutTests {
     private func shortcuts(old: Double, newName: String?) -> [String] {
         let ids = ["default", "old", "other", "new"]
         let states = Dictionary(uniqueKeysWithValues: ids.map { id in
@@ -268,14 +276,34 @@ final class ProfileShortcutTests: XCTestCase {
         return ProfileSwitcher.shortcutIDs(order: ids, names: names, states: states, since: 100)
     }
 
-    func testReplacementKeepsShortcutAndDoesNotShiftOtherProfiles() {
-        XCTAssertEqual(shortcuts(old: 50, newName: "Work"), ["default", "new", "other"])
+    @Test func replacementKeepsShortcutAndDoesNotShiftOtherProfiles() {
+        #expect(shortcuts(old: 50, newName: "Work") == ["default", "new", "other"])
     }
 
-    func testDoesNotGuessFromOrderOrMergeActiveProfiles() {
+    @Test func doesNotGuessFromOrderOrMergeActiveProfiles() {
         let all = ["default", "old", "other", "new"]
-        XCTAssertEqual(shortcuts(old: 50, newName: nil), all)
-        XCTAssertEqual(shortcuts(old: 50, newName: "Personal"), all)
-        XCTAssertEqual(shortcuts(old: 150, newName: "Work"), all)
+        #expect(shortcuts(old: 50, newName: nil) == all)
+        #expect(shortcuts(old: 50, newName: "Personal") == all)
+        #expect(shortcuts(old: 150, newName: "Work") == all)
+    }
+}
+
+@MainActor struct SwitchQueueTests {
+    private let home = ProfileSwitcher.Profile(id: "home")
+    private let work = ProfileSwitcher.Profile(id: "work")
+
+    @Test func lastShortcutWinsBeforeAndDuringSwitch() {
+        var queue = ProfileSwitcher.SwitchQueue()
+        queue.request(home)
+        queue.request(work)
+        #expect(queue.next()?.0.id == work.id)
+        queue.request(home)
+        queue.request(work)
+        #expect(!queue.hasPending)
+        queue.request(home)
+        #expect(queue.next()?.0.id == home.id)
+        #expect(queue.next() == nil)
+        queue.request(home)
+        #expect(queue.hasPending)
     }
 }

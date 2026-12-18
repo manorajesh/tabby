@@ -101,33 +101,53 @@ final class ProfileSwitcher {
 
     // MARK: Switching
 
-    /// The profile pressed most recently, waiting to be switched to.
-    private var pendingNumber: Int?
+    /// Keep only the latest shortcut while Safari is busy. Pressing the current target
+    /// again cancels a queued detour without starting another window request.
+    struct SwitchQueue {
+        private var current: String?
+        private var pending: (Profile, DispatchTime)?
+        var hasPending: Bool { pending != nil }
 
-    /// Presses that come faster than a switch (each is a few Apple Events) don't queue up and
-    /// replay one after another: the switch runs on the next turn of the main loop, by which time
-    /// presses that arrived during the last one have all landed, and only the latest is used.
-    func switchTo(number: Int) {
-        let scheduled = pendingNumber != nil
-        pendingNumber = number
-        guard !scheduled else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let number = self.pendingNumber else { return }
-            self.pendingNumber = nil
-            self.perform(number: number)
+        mutating func request(_ profile: Profile) {
+            pending = current == profile.id ? nil : (profile, .now())
+        }
+
+        mutating func next() -> (Profile, DispatchTime)? {
+            current = pending?.0.id
+            defer { pending = nil }
+            return pending
         }
     }
 
-    private func perform(number: Int) {
-        let start = DispatchTime.now()
+    private var switches = SwitchQueue()
+    private var running: Task<Void, Never>?
+
+    private func cancelSwitches() {
+        switches = SwitchQueue()
+        running?.cancel()
+        running = nil
+        rehiding?.cancel()
+    }
+
+    func switchTo(number: Int) {
         let list = profiles
         guard number >= 1, number <= list.count else { NSSound.beep(); return }
-        let requested = list[number - 1]
-        // A shortcut takes precedence over restoring the previous session.
-        rehideTimer?.invalidate()
-        if openingProfile == requested.id { return }
-        cancelOpening()
-        let windows = safariWindows()
+        rehiding?.cancel()
+        switches.request(list[number - 1])
+        guard running == nil else { return }
+        running = Task {
+            while !Task.isCancelled, let (target, start) = switches.next() {
+                await switchTo(target, start: start)
+            }
+            // A cancelled task may have been replaced before Safari replied.
+            if !Task.isCancelled { running = nil }
+        }
+    }
+
+    private func switchTo(_ requested: Profile, start: DispatchTime) async {
+        let events = bridge.events
+        let windows = await events.windows()
+        guard !Task.isCancelled, !switches.hasPending else { return }
         let listed = DispatchTime.now()
         learnNames(windows)
         // This listing may have identified a replacement for the requested profile.
@@ -143,17 +163,16 @@ final class ProfileSwitcher {
 
         if let window = pickWindow(for: target.id, in: windows, excluding: front.id), front.bounds.width > 100 {
             // Show the target in place before hiding the current window, so nothing flashes.
-            if window.bounds != front.bounds { setBounds(window.id, front.bounds) }
-            setVisible(window.id, true)
-            setIndex(window.id, 1)
-            hide(front, profile: current)
+            guard await events.swap(in: window, for: front) else { return }
+            guard !Task.isCancelled else { await events.show([front.id]); return }
+            hid(front, profile: current)
             hiddenWindows.remove(window.id)
             shownProfile = target.id
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             let listMs = Double(listed.uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             log.info("profile switch to \(target.id, privacy: .public) in \(ms, privacy: .public)ms (listing windows \(listMs, privacy: .public)ms)")
         } else {
-            createWindow(for: target, like: front, currentProfile: current, known: Set(windows.map(\.id)))
+            await createWindow(for: target, like: front, currentProfile: current, known: Set(windows.map(\.id)))
         }
     }
 
@@ -165,21 +184,13 @@ final class ProfileSwitcher {
         return mine.first(where: { !$0.visible }) ?? mine.first
     }
 
-    private func hide(_ window: SafariWindow, profile: String?) {
-        setVisible(window.id, false)
+    /// Records a window just hidden.
+    private func hid(_ window: SafariWindow, profile: String?) {
         hiddenWindows.insert(window.id)
         if let profile { lastWindow[profile] = window.id }
     }
 
-    private var openingProfile: String?
-    private var openingTimer: Timer?
     var onWindowFailure: ((NSRect) -> Void)?
-
-    private func cancelOpening() {
-        openingTimer?.invalidate()
-        openingTimer = nil
-        openingProfile = nil
-    }
 
     /// A profile's native messaging port may still be reconnecting. Retry the same request
     /// while waiting for Safari. Older extensions ignore the retry command.
@@ -187,16 +198,16 @@ final class ProfileSwitcher {
         private var retries = 0
         enum Action { case wait, retry, timeout }
 
-        mutating func action(after seconds: TimeInterval) -> Action {
-            if seconds >= 6 { return .timeout }
-            let delays = [0.6, 2.5, 4.5]
-            guard retries < delays.count, seconds >= delays[retries] else { return .wait }
+        mutating func action(after elapsed: Duration) -> Action {
+            if elapsed >= .seconds(6) { return .timeout }
+            let delays: [Duration] = [.milliseconds(600), .milliseconds(2500), .milliseconds(4500)]
+            guard retries < delays.count, elapsed >= delays[retries] else { return .wait }
             retries += 1
             return .retry
         }
     }
 
-    private func createWindow(for target: Profile, like front: SafariWindow, currentProfile: String?, known: Set<Int>) {
+    private func createWindow(for target: Profile, like front: SafariWindow, currentProfile: String?, known: Set<Int>) async {
         let b = front.bounds
         guard b.width > 100, b.height > 100 else { log.error("bad front window bounds \(b.debugDescription, privacy: .public)"); return }
         let info: [String: Any] = ["profile": target.id, "requestID": UUID().uuidString,
@@ -204,7 +215,7 @@ final class ProfileSwitcher {
                                    "width": Int(b.width), "height": Int(b.height)]
         func send(_ name: String) {
             SFSafariApplication.dispatchMessage(withName: name, toExtensionWithIdentifier: Shared.extensionBundleID,
-                                                userInfo: info) { error in
+                                                userInfo: info) { @Sendable error in
                 if let error { log.error("dispatch newWindow failed: \(error.localizedDescription, privacy: .public)") }
             }
         }
@@ -212,32 +223,34 @@ final class ProfileSwitcher {
         // A hidden window might have been closed since the previous switch.
         let hidden = hiddenWindows
         if !hidden.isSubset(of: known) { hiddenWindows = hidden.intersection(known) }
-        openingProfile = target.id
-        let start = ProcessInfo.processInfo.systemUptime
+        let events = bridge.events
+        let start = ContinuousClock.now
         var request = WindowRequest()
+        var interval = Duration.milliseconds(50)
         send("newWindow")
-        openingTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            let ids = self.windowIDs()
+        while !Task.isCancelled && !switches.hasPending {
+            do { try await Task.sleep(for: interval) } catch { return }
+            let ids = await events.windowIDs()
+            guard !Task.isCancelled, !switches.hasPending else { return }
             let appeared = ids.contains { !known.contains($0) }
-            if appeared, let new = self.safariWindows().first(where: {
+            if appeared, let new = await events.windows().first(where: {
                 guard $0.visible, !known.contains($0.id) else { return false }
                 if let name = target.name, let actual = $0.profileName { return name == actual }
                 if let id = self.profileByTabs($0) { return id == target.id }
                 return target.name == nil
             }) {
-                self.cancelOpening()
-                self.windowProfile[new.id] = target.id
+                guard !Task.isCancelled, !switches.hasPending else { return }
+                guard await events.adopt(new, bounds: b, hiding: front.id) else { return }
+                guard !Task.isCancelled else { await events.show([front.id]); return }
+                windowProfile[new.id] = target.id
                 if let name = new.profileName, self.names[target.id] != name { self.names[target.id] = name }
-                if new.bounds != b { self.setBounds(new.id, b) }
-                self.setIndex(new.id, 1)
-                self.hide(front, profile: currentProfile)
-                self.shownProfile = target.id
+                hid(front, profile: currentProfile)
+                shownProfile = target.id
                 return
             }
-            // Poll quickly for the normal case, then back off while the port reconnects.
-            let elapsed = ProcessInfo.processInfo.systemUptime - start
-            if elapsed > 0.5 { timer.fireDate = Date(timeIntervalSinceNow: 0.25) }
+            guard !Task.isCancelled, !switches.hasPending else { return }
+            let elapsed = start.duration(to: .now)
+            if elapsed > .milliseconds(500) { interval = .milliseconds(250) }
             switch request.action(after: elapsed) {
             case .wait: break
             case .retry:
@@ -246,10 +259,10 @@ final class ProfileSwitcher {
                     send("retryNewWindow")
                 }
             case .timeout:
-                self.cancelOpening()
                 log.error("no new window for profile \(target.id, privacy: .public)")
                 self.bridge.refreshExtensionState()
-                self.onWindowFailure?(front.cocoaFrame)
+                onWindowFailure?(bridge.cocoaRect(b))
+                return
             }
         }
     }
@@ -261,7 +274,7 @@ final class ProfileSwitcher {
         set { UserDefaults.standard.set(newValue, forKey: "shownProfile") }
     }
 
-    private var rehideTimer: Timer?
+    private var rehiding: Task<Void, Never>?
 
     /// Safari reopens the windows tabby had hidden, visible and under new ids. Once they're back,
     /// those of other profiles than the one shown are hidden again, and the shown one comes to the
@@ -270,35 +283,38 @@ final class ProfileSwitcher {
     /// still for two seconds.
     func safariLaunched() {
         sessionStart = Self.safariStart
-        cancelOpening()
-        rehideTimer?.invalidate()
+        cancelSwitches()
         windowProfile = [:]
         lastWindow = [:]
         let wasHiding = !hiddenWindows.isEmpty
         hiddenWindows = []   // ids from Safari's last run
         log.info("Safari opened: was hiding \(wasHiding), shown \(self.shownProfile ?? "?", privacy: .public)")
         guard wasHiding, Settings.profileShortcuts, let shown = shownProfile else { return }
-        var seen: Set<Int> = [], undecided = false, still = 0, polls = 0
-        rehideTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
-            guard let self else { return timer.invalidate() }
-            polls += 1
-            let ids = Set(self.windowIDs())
-            if ids.isEmpty || (ids == seen && !undecided) {
-                still = ids.isEmpty ? 0 : still + 1
-            } else {
-                seen = ids
-                still = 0
-                undecided = self.hideOthers(than: shown)
+        let events = bridge.events
+        rehiding = Task {
+            var seen: Set<Int> = [], undecided = false, still = 0
+            for _ in 0..<40 {
+                if still >= 4 { break }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                if Task.isCancelled { return }
+                let ids = Set(await events.windowIDs())
+                if ids.isEmpty || (ids == seen && !undecided) {
+                    still = ids.isEmpty ? 0 : still + 1
+                } else {
+                    seen = ids
+                    still = 0
+                    undecided = await hideOthers(than: shown)
+                }
             }
-            if still >= 4 || polls >= 40 { timer.invalidate() }
         }
     }
 
     /// Hides visible windows of other profiles while one of `shown` is visible, and brings that one
     /// to the front. Returns whether some window's profile couldn't be told yet (its page still
     /// loading).
-    private func hideOthers(than shown: String) -> Bool {
-        let windows = safariWindows()
+    private func hideOthers(than shown: String) async -> Bool {
+        let windows = await bridge.events.windows()
+        guard !Task.isCancelled else { return false }
         learnNames(windows)
         var undecided = false
         var others: [SafariWindow] = []
@@ -308,34 +324,51 @@ final class ProfileSwitcher {
             if p == shown { keep = keep ?? w } else { others.append(w) }
         }
         guard let keep, !others.isEmpty else { return undecided || keep == nil }
-        for w in others { hide(w, profile: profile(of: w)) }
-        setIndex(keep.id, 1)
+        await bridge.events.hide(others.map(\.id), keeping: keep.id)
+        if !Settings.profileShortcuts { await bridge.events.show(Set(others.map(\.id))); return false }
+        for w in others { hid(w, profile: profile(of: w)) }
         log.info("hid \(others.count) restored windows of other profiles after Safari reopened")
         return undecided
     }
 
-    /// At launch: forgets hidden windows that no longer exist, and notes which profile is shown if
-    /// that isn't known yet (tabby updated from a version that didn't keep it).
+    /// At launch: forgets hidden windows that no longer exist (Safari quit while tabby wasn't
+    /// running), and remembers which profile is in front.
     func pruneHiddenWindows() {
         guard !hiddenWindows.isEmpty,
               !NSRunningApplication.runningApplications(withBundleIdentifier: SafariBridge.bundleID).isEmpty else { return }
-        let windows = safariWindows()
-        guard !windows.isEmpty else { return }   // Safari didn't answer: keep what's known
-        hiddenWindows.formIntersection(windows.map(\.id))
-        if shownProfile == nil, let front = windows.first(where: \.visible) { shownProfile = profile(of: front) }
+        let events = bridge.events
+        Task {
+            let windows = await events.windows()
+            guard !windows.isEmpty else { return }   // Safari didn't answer: keep what's known
+            hiddenWindows.formIntersection(windows.map(\.id))
+            if shownProfile == nil, let front = windows.first(where: \.visible) { shownProfile = profile(of: front) }
+        }
     }
 
-    /// Shows every window tabby hid; used when tabby quits, or profile shortcuts are turned off,
-    /// so no window stays hidden.
+    /// Shows every window tabby hid, when profile shortcuts are turned off, so no window stays
+    /// hidden. Not held up by the menu the setting is in.
     func restoreHiddenWindows() {
-        cancelOpening()
-        guard !hiddenWindows.isEmpty else { return }
-        let windows = safariWindows()
-        let existing = Set(windows.map(\.id))
-        let front = windows.first(where: \.visible)
-        for id in hiddenWindows where existing.contains(id) { setVisible(id, true) }
-        if let front { setIndex(front.id, 1) }  // shown windows come forward; keep the user's in front
+        cancelSwitches()
+        let hidden = hiddenWindows
+        guard !hidden.isEmpty else { return }
         hiddenWindows = []
+        let events = bridge.events
+        Task.detached { await events.show(hidden) }
+    }
+
+    /// The same as tabby quits: waits for Safari (at most a few seconds), since tabby is about to exit.
+    func restoreHiddenWindowsBeforeQuitting() {
+        cancelSwitches()
+        let hidden = hiddenWindows
+        guard !hidden.isEmpty else { return }
+        hiddenWindows = []
+        let events = bridge.events
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            await events.show(hidden)
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 5)
     }
 
     // MARK: Which profile a window belongs to
@@ -369,100 +402,4 @@ final class ProfileSwitcher {
         }
         return matches.count == 1 ? matches.first?.key : nil
     }
-
-    // MARK: Safari windows over raw Apple Events
-
-    struct SafariWindow {
-        let id: Int
-        let title: String
-        let bounds: CGRect   // top-left origin, as Safari reports it
-        let visible: Bool
-        let url: String
-        let tabTitle: String
-
-        /// "me — Page" -> "me". Safari puts the profile's name first once there's more than one.
-        var profileName: String? {
-            guard !tabTitle.isEmpty, title.hasSuffix(" — " + tabTitle) else { return nil }
-            let name = String(title.dropLast(tabTitle.count + 3))
-            return name.isEmpty ? nil : name
-        }
-
-        var cocoaFrame: NSRect {
-            let h = NSScreen.screens.first?.frame.height ?? 0
-            return NSRect(x: bounds.minX, y: h - bounds.maxY, width: bounds.width, height: bounds.height)
-        }
-    }
-
-    private static let allWindows = SafariBridge.specifier(
-        "cwin", form: "indx", data: NSAppleEventDescriptor(descriptorType: typeAbsoluteOrdinal, bytes: [kAEAll],
-                                                           length: MemoryLayout<OSType>.size)!, in: .null())
-
-    private func every(_ property: String, of object: NSAppleEventDescriptor = allWindows) -> [NSAppleEventDescriptor] {
-        guard let list = bridge.send(SafariBridge.get(SafariBridge.property(property, of: object))) else { return [] }
-        return (0..<list.numberOfItems).compactMap { list.atIndex($0 + 1) }
-    }
-
-    /// Every window's id, front to back, in one round trip.
-    private func windowIDs() -> [Int] { every("ID  ").map { Int($0.int32Value) } }
-
-    /// Front to back. Six round trips, whatever the number of windows.
-    func safariWindows() -> [SafariWindow] {
-        let ids = every("ID  "), titles = every("pnam"), bounds = every("pbnd"), visible = every("pvis")
-        let currentTabs = SafariBridge.property("cTab", of: Self.allWindows)
-        let urls = every("pURL", of: currentTabs), tabTitles = every("pnam", of: currentTabs)
-        guard ids.count == titles.count, ids.count == bounds.count, ids.count == visible.count else {
-            log.error("safari windows: \(ids.count) ids, \(titles.count) titles, \(bounds.count) bounds, \(visible.count) visible")
-            return []
-        }
-        return ids.indices.map { i in
-            SafariWindow(id: Int(ids[i].int32Value), title: titles[i].stringValue ?? "",
-                         bounds: Self.rect(bounds[i]), visible: visible[i].booleanValue,
-                         url: i < urls.count ? urls[i].stringValue ?? "" : "",
-                         tabTitle: i < tabTitles.count ? tabTitles[i].stringValue ?? "" : "")
-        }
-    }
-
-    /// Safari reports bounds as a rectangle descriptor (top, left, bottom, right), or as a list
-    /// {left, top, right, bottom} when coerced.
-    static func rect(_ d: NSAppleEventDescriptor) -> CGRect {
-        func fromEdges(top: Int, left: Int, bottom: Int, right: Int) -> CGRect {
-            CGRect(x: left, y: top, width: right - left, height: bottom - top)
-        }
-        let data = d.data
-        switch d.descriptorType {
-        case typeQDRectangle where data.count == 8:
-            let v = (0..<4).map { i in Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 2, as: Int16.self) }) }
-            return fromEdges(top: v[0], left: v[1], bottom: v[2], right: v[3])
-        case typeLongRectangle where data.count == 16:
-            let v = (0..<4).map { i in Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 4, as: Int32.self) }) }
-            return fromEdges(top: v[0], left: v[1], bottom: v[2], right: v[3])
-        default:
-            let list = d.descriptorType == typeAEList ? d : (d.coerce(toDescriptorType: typeAEList) ?? d)
-            guard list.numberOfItems == 4 else {
-                log.error("bounds descriptor \(d.descriptorType, privacy: .public) \(data.count) bytes")
-                return .zero
-            }
-            let v = (1...4).map { Int(list.atIndex($0)?.int32Value ?? 0) }
-            return fromEdges(top: v[1], left: v[0], bottom: v[3], right: v[2])
-        }
-    }
-
-    private static func window(_ id: Int) -> NSAppleEventDescriptor {
-        SafariBridge.specifier("cwin", form: "ID  ", data: NSAppleEventDescriptor(int32: Int32(id)), in: .null())
-    }
-
-    private func set(_ property: String, of id: Int, to value: NSAppleEventDescriptor) {
-        _ = bridge.send(SafariBridge.set(SafariBridge.property(property, of: Self.window(id)), to: value))
-    }
-
-    private func setBounds(_ id: Int, _ r: CGRect) {
-        let list = NSAppleEventDescriptor.list()
-        for (i, v) in [r.minX, r.minY, r.maxX, r.maxY].enumerated() {
-            list.insert(NSAppleEventDescriptor(int32: Int32(v)), at: i + 1)
-        }
-        set("pbnd", of: id, to: list)
-    }
-
-    private func setVisible(_ id: Int, _ visible: Bool) { set("pvis", of: id, to: NSAppleEventDescriptor(boolean: visible)) }
-    private func setIndex(_ id: Int, _ index: Int) { set("pidx", of: id, to: NSAppleEventDescriptor(int32: Int32(index))) }
 }

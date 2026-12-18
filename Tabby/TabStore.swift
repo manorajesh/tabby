@@ -30,9 +30,12 @@ final class TabStore {
         }
         // A new history size changes which thumbnails are needed; a new switcher size changes the
         // size they're decoded at. Wait for a slider to settle before redoing the work.
-        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
+        settingsObservation = Settings.observe { [weak self] _ in
             self?.settingsWork?.cancel()
-            let work = DispatchWorkItem { self?.thumbs.removeAll(); self?.reloadThumbs() }
+            // GCD, not a Task: main-actor tasks wait while a menu tracks, and the sliders are in one.
+            let work = DispatchWorkItem {
+                MainActor.assumeIsolated { self?.thumbs.removeAll(); self?.reloadThumbs() }
+            }
             self?.settingsWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
         }
@@ -41,6 +44,7 @@ final class TabStore {
     }
 
     private var settingsWork: DispatchWorkItem?
+    private var settingsObservation: NotificationCenter.ObservationToken?
 
     /// A store holding `states`, without watching the shared container: for tests.
     init(states: [ProfileState]) {
@@ -92,9 +96,10 @@ final class TabStore {
         let size = DecodeSize(target: OverlayPanel.Metrics.current.maxThumbSize,
                               backing: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)
         decodeSize = size
+        let names = wanted
         decodeQueue.async { [weak self] in
             var changes: [String: (date: Date, image: CGImage)?] = [:]
-            for name in wanted {
+            for name in names {
                 let url = dir.appending(path: name)
                 guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                 else { if known[name] != nil { changes[name] = .some(nil) }; continue }
@@ -106,7 +111,7 @@ final class TabStore {
         }
     }
 
-    private struct DecodeSize: Equatable {
+    nonisolated private struct DecodeSize: Equatable {
         let target: CGSize
         let backing: CGFloat
     }
@@ -137,7 +142,7 @@ final class TabStore {
 
     /// Decodes a thumbnail at exactly the pixel size the overlay draws it (aspect-fill), using
     /// ImageIO's high-quality downscaler: sharp on screen, and no larger in memory than needed.
-    private static func decode(_ url: URL, size: DecodeSize) -> CGImage? {
+    nonisolated private static func decode(_ url: URL, size: DecodeSize) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? CGFloat, let h = props[kCGImagePropertyPixelHeight] as? CGFloat,

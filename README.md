@@ -14,7 +14,7 @@
   <br>
   <img src="https://img.shields.io/badge/macOS-26%2B-000000?logo=apple&logoColor=white" alt="macOS 26+">
   <img src="https://img.shields.io/badge/Safari-26%2B-0FB5EE?logo=safari&logoColor=white" alt="Safari 26+">
-  <img src="https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white" alt="Swift">
+  <img src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white" alt="Swift">
   <img src="https://img.shields.io/github/last-commit/manorajesh/tabby" alt="Last commit">
 </p>
 
@@ -148,7 +148,8 @@ and private tabs never get a thumbnail: their cards show the site's icon.
 | `Tabby/ProfileSwitcher.swift` | Profile order and Safari window switching |
 | `Tabby/SwitchController.swift` | Quick switch vs. switcher |
 | `Tabby/OverlayPanel.swift` | The switcher |
-| `Tabby/SafariBridge.swift` | Switching tabs, Safari window frame |
+| `Tabby/SafariBridge.swift` | Safari permissions, extension messages and window frame |
+| `Tabby/SafariEvents.swift` | Apple Events for tabs and windows on a dedicated serial executor |
 | `Tabby/OnboardingWindow.swift` | Setup guide |
 
 The switcher's glass matches the macOS app switcher by using two private AppKit details: a glass

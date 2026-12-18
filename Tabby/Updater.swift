@@ -8,7 +8,7 @@ import Security
 /// Settings → Check for Updates Daily is off, and whenever the menu's Check for Updates is clicked.
 /// Used on the main thread only.
 final class Updater {
-    struct Release: Equatable {
+    nonisolated struct Release: Equatable {
         let version: String
         let zip: URL
         let page: URL
@@ -35,7 +35,7 @@ final class Updater {
     var appURL = Bundle.main.bundleURL
     var currentVersion = AppInfo.version
     /// Runs once the new app is in place: by default, quits and reopens it.
-    var relaunch: (URL) -> Void = Updater.relaunchApp
+    var relaunch: @MainActor (URL) -> Void = Updater.relaunchApp
 
     private static let latestURL = URL(string: "https://api.github.com/repos/manorajesh/tabby/releases/latest")!
     private static let lastCheckKey = "lastUpdateCheck"
@@ -53,7 +53,7 @@ final class Updater {
         let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date ?? .distantPast
         let due = max(10, Self.interval - Date().timeIntervalSince(last))
         timer = Timer.scheduledTimer(withTimeInterval: due, repeats: false) { [weak self] _ in
-            self?.backgroundCheck()
+            MainActor.assumeIsolated { self?.backgroundCheck() }
         }
         timer?.tolerance = 60
     }
@@ -61,7 +61,7 @@ final class Updater {
     private func backgroundCheck() {
         if case .idle = state { check(quietly: true) } else if case .upToDate = state { check(quietly: true) }
         timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: false) { [weak self] _ in
-            self?.backgroundCheck()
+            MainActor.assumeIsolated { self?.backgroundCheck() }
         }
         timer?.tolerance = 60 * 60
     }
@@ -94,7 +94,7 @@ final class Updater {
         }.resume()
     }
 
-    private static func parse(data: Data?, response: URLResponse?, error: Error?) -> Result<Release, UpdateError> {
+    nonisolated private static func parse(data: Data?, response: URLResponse?, error: Error?) -> Result<Release, UpdateError> {
         if let error { return .failure(.network(error.localizedDescription)) }
         guard let data, (response as? HTTPURLResponse)?.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -128,7 +128,7 @@ final class Updater {
         }
     }
 
-    static func isNewer(_ candidate: String, than current: String) -> Bool {
+    nonisolated static func isNewer(_ candidate: String, than current: String) -> Bool {
         let a = candidate.split(separator: ".").map { Int($0) ?? 0 }
         let b = current.split(separator: ".").map { Int($0) ?? 0 }
         for i in 0..<max(a.count, b.count) {
@@ -163,15 +163,14 @@ final class Updater {
                 // Cut short: fail here, not halfway through unzipping.
                 result = .failure(.network("The download is \(size) bytes, not \(expected)."))
             } else if let location, (response as? HTTPURLResponse)?.statusCode == 200 {
-                do { result = .success(try Self.unpack(location, replacing: appURL, newerThan: currentVersion)) }
-                catch let e as UpdateError { result = .failure(e) }
-                catch { result = .failure(.invalid(error.localizedDescription)) }
+                do throws(UpdateError) { result = .success(try Self.unpack(location, replacing: appURL, newerThan: currentVersion)) }
+                catch { result = .failure(error) }
             } else {
                 result = .failure(.network("The download didn't finish."))
             }
             Self.onMain { self.finishDownload(result, release: release, appURL: appURL) }
         }
-        progress = task.progress.observe(\Progress.fractionCompleted) { [weak self] p, _ in
+        progress = task.progress.observe(\Progress.fractionCompleted) { @Sendable [weak self] p, _ in
             let fraction = p.fractionCompleted
             Self.onMain {
                 guard let self, case .downloading(let r, let old) = self.state, fraction - old >= 0.02 || fraction >= 1 else { return }
@@ -183,30 +182,37 @@ final class Updater {
     }
 
     /// Unzips the download next to the app (same volume, so the swap is a rename) and checks it.
-    private static func unpack(_ zip: URL, replacing appURL: URL, newerThan currentVersion: String) throws -> URL {
-        let fm = FileManager.default
-        let folder = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: appURL, create: true)
-        let ditto = Process()
-        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        ditto.arguments = ["-x", "-k", zip.path, folder.path]
-        try ditto.run()
-        ditto.waitUntilExit()
-        guard ditto.terminationStatus == 0,
-              let app = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-                  .first(where: { $0.pathExtension == "app" })
-        else { throw UpdateError.invalid("The download couldn't be opened.") }
+    nonisolated private static func unpack(_ zip: URL, replacing appURL: URL,
+                                           newerThan currentVersion: String) throws(UpdateError) -> URL {
+        let app: URL?
+        do {
+            let fm = FileManager.default
+            let folder = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: appURL, create: true)
+            let ditto = Process()
+            ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            ditto.arguments = ["-x", "-k", zip.path, folder.path]
+            try ditto.run()
+            ditto.waitUntilExit()
+            app = ditto.terminationStatus == 0
+                ? try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first { $0.pathExtension == "app" }
+                : nil
+        } catch {
+            throw .invalid(error.localizedDescription)
+        }
+        guard let app else { throw .invalid("The download couldn't be opened.") }
         try verify(app, against: appURL, newerThan: currentVersion)
         return app
     }
 
     /// The new app must be tabby, newer, and signed by the same team as the installed one.
-    private static func verify(_ app: URL, against current: URL, newerThan currentVersion: String) throws {
+    nonisolated private static func verify(_ app: URL, against current: URL,
+                                           newerThan currentVersion: String) throws(UpdateError) {
         guard let bundle = Bundle(url: app), bundle.bundleIdentifier == Bundle(url: current)?.bundleIdentifier,
               let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
               isNewer(version, than: currentVersion)
-        else { throw UpdateError.invalid("The download isn't a newer tabby.") }
+        else { throw .invalid("The download isn't a newer tabby.") }
         guard let team = teamIdentifier(of: current), let identifier = bundle.bundleIdentifier else {
-            throw UpdateError.invalid("This copy of tabby isn't signed, so updates can't be checked.")
+            throw .invalid("This copy of tabby isn't signed, so updates can't be checked.")
         }
         let text = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
         var requirement: SecRequirement?
@@ -215,10 +221,10 @@ final class Updater {
               SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
               SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode
                                                           | kSecCSStrictValidate), requirement) == errSecSuccess
-        else { throw UpdateError.invalid("The download isn't signed by tabby's developer.") }
+        else { throw .invalid("The download isn't signed by tabby's developer.") }
     }
 
-    private static func teamIdentifier(of app: URL) -> String? {
+    nonisolated private static func teamIdentifier(of app: URL) -> String? {
         var code: SecStaticCode?
         var info: CFDictionary?
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
@@ -237,7 +243,9 @@ final class Updater {
         case .success(let newApp):
             state = .installing(release)
             // Let the menu draw "Installing" before the swap and relaunch.
-            let pause = Timer(timeInterval: 0.4, repeats: false) { _ in self.replace(appURL, with: newApp) }
+            let pause = Timer(timeInterval: 0.4, repeats: false) { _ in
+                MainActor.assumeIsolated { self.replace(appURL, with: newApp) }
+            }
             RunLoop.main.add(pause, forMode: .common)
         }
     }
@@ -272,13 +280,13 @@ final class Updater {
 extension Updater {
     /// Runs `block` on the main thread even while a menu is open: menus track in a run loop mode
     /// that doesn't drain the main dispatch queue.
-    static func onMain(_ block: @escaping () -> Void) {
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue, block)
+    nonisolated static func onMain(_ block: @escaping @MainActor @Sendable () -> Void) {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated(block) }
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 }
 
-enum UpdateError: Error {
+nonisolated enum UpdateError: Error {
     case network(String)
     case invalid(String)
 
