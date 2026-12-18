@@ -121,7 +121,7 @@ final class SafariBridge {
     }
 
     /// Window server and AX rects use a top-left origin on the primary display; Cocoa uses bottom-left.
-    private func cocoaRect(_ r: CGRect) -> NSRect {
+    func cocoaRect(_ r: CGRect) -> NSRect {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         return NSRect(x: r.minX, y: primaryHeight - r.minY - r.height, width: r.width, height: r.height)
     }
@@ -275,4 +275,3 @@ final class SafariBridge {
         return await events.currentPage(title: title)
     }
 }
-

@@ -39,7 +39,7 @@ final class KeyTap {
     private var copyLinkDown = false
     private var modifierPoll: DispatchSourceTimer?
     private var repeatTask: Task<Void, Never>?
-    /// The held key the timer repeats.
+    /// The held key the task repeats.
     private var repeatingKey: ID?
 
     private(set) var inSession = false

@@ -497,6 +497,9 @@ browser.windows.onRemoved.addListener((windowId) => {
 
 // ---------- commands from Tabby.app ----------
 
+// A slow windows.create can still be in flight when the app retries.
+const windowRequests = new Set();
+
 async function onAppMessage(message) {
     const name = message?.name ?? message?.message;
     const info = message?.userInfo ?? message ?? {};
@@ -535,17 +538,26 @@ async function onAppMessage(message) {
         } catch (e) {
             console.warn("tabby: mute failed", e);
         }
-    } else if (name === "newWindow") {
+    } else if (name === "newWindow" || name === "retryNewWindow") {
         // Control-<n> in tabby: a window for this profile, where the current window is.
         if (!profile) await send({ type: "hello" }); // learn this instance's profile
         if (!info.profile || info.profile !== profile) return;
+        const id = info.requestID;
+        if (id) {
+            if (windowRequests.has(id)) return;
+            windowRequests.add(id);
+            if (windowRequests.size > 32) windowRequests.delete(windowRequests.values().next().value);
+        }
         const bounds = {};
         for (const k of ["left", "top", "width", "height"]) if (Number.isFinite(Number(info[k]))) bounds[k] = Number(info[k]);
         try {
             await browser.windows.create({ focused: true, ...bounds });
         } catch (e) {
             send({ type: "log", text: `create with bounds failed: ${e}` });
-            try { await browser.windows.create({}); } catch (e2) { send({ type: "log", text: `create failed: ${e2}` }); }
+            try { await browser.windows.create({}); } catch (e2) {
+                windowRequests.delete(id);
+                send({ type: "log", text: `create failed: ${e2}` });
+            }
         }
     } else if (name === "settings") {
         if (typeof info.autoPiP === "boolean" && info.autoPiP !== autoPiP) {

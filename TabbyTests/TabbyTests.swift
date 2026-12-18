@@ -245,3 +245,65 @@ import Testing
         #expect(seen == 2)
     }
 }
+
+@MainActor struct WindowRequestTests {
+    @Test func retriesSpanPortReconnectAndStopAtDeadline() {
+        var request = ProfileSwitcher.WindowRequest()
+        #expect(request.action(after: .milliseconds(50)) == .wait)
+        #expect(request.action(after: .milliseconds(600)) == .retry)
+        #expect(request.action(after: .milliseconds(650)) == .wait)
+        #expect(request.action(after: .milliseconds(2500)) == .retry)
+        #expect(request.action(after: .milliseconds(4500)) == .retry)
+        #expect(request.action(after: .milliseconds(5500)) == .wait)
+        #expect(request.action(after: .milliseconds(6000)) == .timeout)
+    }
+
+    @Test func latePollDoesNotSendAnotherRequest() {
+        var request = ProfileSwitcher.WindowRequest()
+        #expect(request.action(after: .milliseconds(7000)) == .timeout)
+    }
+}
+
+@MainActor struct ProfileShortcutTests {
+    private func shortcuts(old: Double, newName: String?) -> [String] {
+        let ids = ["default", "old", "other", "new"]
+        let states = Dictionary(uniqueKeysWithValues: ids.map { id in
+            (id, ProfileState(profile: id, focusedWindowId: -1, focusedAt: 0,
+                              updatedAt: id == "old" ? old : 200, windows: []))
+        })
+        var names = ["old": "Work"]
+        names["new"] = newName
+        return ProfileSwitcher.shortcutIDs(order: ids, names: names, states: states, since: 100)
+    }
+
+    @Test func replacementKeepsShortcutAndDoesNotShiftOtherProfiles() {
+        #expect(shortcuts(old: 50, newName: "Work") == ["default", "new", "other"])
+    }
+
+    @Test func doesNotGuessFromOrderOrMergeActiveProfiles() {
+        let all = ["default", "old", "other", "new"]
+        #expect(shortcuts(old: 50, newName: nil) == all)
+        #expect(shortcuts(old: 50, newName: "Personal") == all)
+        #expect(shortcuts(old: 150, newName: "Work") == all)
+    }
+}
+
+@MainActor struct SwitchQueueTests {
+    private let home = ProfileSwitcher.Profile(id: "home")
+    private let work = ProfileSwitcher.Profile(id: "work")
+
+    @Test func lastShortcutWinsBeforeAndDuringSwitch() {
+        var queue = ProfileSwitcher.SwitchQueue()
+        queue.request(home)
+        queue.request(work)
+        #expect(queue.next()?.0.id == work.id)
+        queue.request(home)
+        queue.request(work)
+        #expect(!queue.hasPending)
+        queue.request(home)
+        #expect(queue.next()?.0.id == home.id)
+        #expect(queue.next() == nil)
+        queue.request(home)
+        #expect(queue.hasPending)
+    }
+}

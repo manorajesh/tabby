@@ -80,24 +80,19 @@ actor SafariEvents {
     }
 
     /// Shows `window` in place of `front` and hides `front`: the frame first, so nothing flashes.
-    func swap(in window: SafariWindow, for front: SafariWindow) {
+    func swap(in window: SafariWindow, for front: SafariWindow) -> Bool {
+        guard !Task.isCancelled else { return false }
         if window.bounds != front.bounds { setBounds(window.id, front.bounds) }
-        setVisible(window.id, true)
-        setIndex(window.id, 1)
-        setVisible(front.id, false)
-    }
-
-    /// The first visible window that isn't in `known`.
-    func newWindow(besides known: Set<Int>) -> SafariWindow? {
-        guard windowIDs().contains(where: { !known.contains($0) }) else { return nil }
-        return windows().first { $0.visible && !known.contains($0.id) }
+        guard setVisible(window.id, true), setIndex(window.id, 1) else { return false }
+        return setVisible(front.id, false)
     }
 
     /// Brings a window the extension just opened to the front with `bounds`, and hides `front`.
-    func adopt(_ new: SafariWindow, bounds: CGRect, hiding front: Int) {
+    func adopt(_ new: SafariWindow, bounds: CGRect, hiding front: Int) -> Bool {
+        guard !Task.isCancelled else { return false }
         if new.bounds != bounds { setBounds(new.id, bounds) }
-        setIndex(new.id, 1)
-        setVisible(front, false)
+        guard setIndex(new.id, 1) else { return false }
+        return setVisible(front, false)
     }
 
     /// Hides `ids` and brings `front` to the front.
@@ -120,8 +115,9 @@ actor SafariEvents {
         return (0..<list.numberOfItems).compactMap { list.atIndex($0 + 1) }
     }
 
-    private func set(_ property: String, of id: Int, to value: NSAppleEventDescriptor) {
-        _ = send(Self.set(Self.property(property, of: Self.window(id)), to: value))
+    @discardableResult
+    private func set(_ property: String, of id: Int, to value: NSAppleEventDescriptor) -> Bool {
+        perform(Self.set(Self.property(property, of: Self.window(id)), to: value))
     }
 
     private func setBounds(_ id: Int, _ r: CGRect) {
@@ -132,8 +128,15 @@ actor SafariEvents {
         set("pbnd", of: id, to: list)
     }
 
-    private func setVisible(_ id: Int, _ visible: Bool) { set("pvis", of: id, to: NSAppleEventDescriptor(boolean: visible)) }
-    private func setIndex(_ id: Int, _ index: Int) { set("pidx", of: id, to: NSAppleEventDescriptor(int32: Int32(index))) }
+    @discardableResult
+    private func setVisible(_ id: Int, _ visible: Bool) -> Bool {
+        set("pvis", of: id, to: NSAppleEventDescriptor(boolean: visible))
+    }
+
+    @discardableResult
+    private func setIndex(_ id: Int, _ index: Int) -> Bool {
+        set("pidx", of: id, to: NSAppleEventDescriptor(int32: Int32(index)))
+    }
 
     // MARK: Sending
 
