@@ -92,12 +92,16 @@ personal, and you see everything before you submit.
    size and position, opening one if needed. The outgoing window stays hidden with its tabs,
    scroll positions and media intact. Audio can keep playing.
 
+If you press several profile shortcuts while Safari is busy, tabby keeps only the last
+pending shortcut. When Safari reopens, tabby tries to restore the last profile you selected
+and hide the other profiles’ windows again.
+
 Opening a window requires tabby’s extension in that profile. If an existing window switches
 but a new one won’t open, check **Safari → Settings → Profiles** for that profile and
 **Safari → Settings → Extensions** for tabby. After an update, quit and reopen Safari if needed.
 
 Profile Shortcuts are on by default. Turn them off or quit tabby to show hidden windows.
-Safari may also show them again on restart. If a shortcut switches desktops, check Mission
+If a shortcut switches desktops, check Mission
 Control shortcuts in System Settings → Keyboard → Keyboard Shortcuts.
 
 ## Which tabs join history?
@@ -129,12 +133,23 @@ To go back to a published release, run `./scripts/install-release.sh`, or pass a
 The project is signed with my team ID. To build with your own, replace `48Y89F7LDM` (in `project.yml`,
 `Shared/TabbyShared.swift` and the two `.entitlements` files) with your team ID.
 
+### Run the tests
+
+Use Xcode for the Swift Testing suite and Node.js 22 for the extension tests.
+
+```sh
+xcodegen generate
+xcodebuild -scheme Tabby -configuration Debug -destination 'platform=macOS' -derivedDataPath build test
+node --test tests/*.test.js
+```
+
 ## How it works
 
 A Safari Web Extension records each window's recent tabs, captures thumbnails and finds favicons. It
 passes them to the app through a shared App Group container. The app registers Control-Tab as a hot
 key only while Safari is frontmost, draws the switcher in SwiftUI with Liquid Glass, and switches tabs
-with Apple Events (falling back to the extension).
+with Apple Events (falling back to the extension). A dedicated Swift actor sends Apple Events
+one at a time so the interface stays responsive while Safari replies.
 
 Favicons are fetched by the extension inside Safari, without cookies, and the app never loads them
 itself. Icons of private windows' tabs are kept apart and deleted when the last private window closes,
@@ -183,7 +198,7 @@ Measured on an M-series MacBook (macOS 27.3) with tabby 1.2.0:
   the switcher (built once so it opens instantly), thumbnails decoded at the size they're drawn, and
   favicons. Thumbnails grow with the settings. At the defaults (5 tabs, 100%) each window holds about
   1.5 MB; at 16 tabs and 160% it's about 12 MB. The switcher is empty while hidden.
-- **CPU.** Nothing runs while you aren't switching tabs: no timers or polling. The Control key is only
+- **CPU.** The Control key is only
   watched while the switcher is open. Each tab switch costs about 40 ms of CPU across tabby's processes,
   mostly the helper shrinking Safari's screenshot into a thumbnail. Safari also spends roughly 20 ms
   taking that screenshot.
