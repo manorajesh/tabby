@@ -100,6 +100,12 @@ actor SafariEvents {
         setVisible(front, false)
     }
 
+    /// Hides `ids` and brings `front` to the front.
+    func hide(_ ids: [Int], keeping front: Int) {
+        for id in ids { setVisible(id, false) }
+        setIndex(front, 1)
+    }
+
     /// Shows the windows among `ids` that still exist, keeping the front window in front.
     func show(_ ids: Set<Int>) {
         let windows = windows()
