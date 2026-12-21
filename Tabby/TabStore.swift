@@ -92,6 +92,31 @@ final class TabStore {
         reloadThumbs()
     }
 
+    /// Safari has quit, and its private windows with it: their tabs' titles and addresses leave
+    /// the files the extension wrote.
+    func forgetPrivateWindows() {
+        guard let dir = Shared.stateDir,
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        else { return }
+        var changed = false
+        for file in files where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file), var state = try? JSONDecoder().decode(ProfileState.self, from: data),
+                  state.windows.contains(where: { $0.isPrivate == true }) else { continue }
+            state.windows.removeAll { $0.isPrivate == true }
+            guard let scrubbed = try? JSONEncoder().encode(state) else { continue }
+            do { try scrubbed.write(to: file, options: .atomic); changed = true } catch {
+                log.error("private windows: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        if changed { reloadState() }
+    }
+
+    /// Whether a profile's extension running in this Safari session is from another version of
+    /// tabby: Safari keeps the old one until it reopens.
+    func hasExtension(otherThan version: String, since start: Double) -> Bool {
+        start > 0 && profiles.values.contains { $0.updatedAt >= start && $0.version != version }
+    }
+
     /// Whether the extension has ever sent a tab preview, which needs website access.
     static var hasReceivedPreview: Bool { UserDefaults.standard.bool(forKey: previewKey) }
     private static let previewKey = "hasReceivedPreview"

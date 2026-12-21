@@ -55,10 +55,11 @@ enum LoginItem {
     }
 
     @discardableResult
-    static func kickstart() -> Bool {
+    static func kickstart(restarting: Bool = false) -> Bool {
         let launchctl = Process()
         launchctl.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        launchctl.arguments = ["kickstart", "gui/\(getuid())/\(label)"]
+        // -k stops the running copy (this one) first.
+        launchctl.arguments = ["kickstart"] + (restarting ? ["-k"] : []) + ["gui/\(getuid())/\(label)"]
         do {
             try launchctl.run()
             launchctl.waitUntilExit()

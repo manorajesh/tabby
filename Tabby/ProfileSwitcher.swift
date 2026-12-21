@@ -36,10 +36,7 @@ final class ProfileSwitcher {
 
     // Files for removed profiles survive in the shared container. Only a report since
     // Safari launched proves that an extension instance is active in this session.
-    private static var safariStart: Double {
-        let app = NSRunningApplication.runningApplications(withBundleIdentifier: SafariBridge.bundleID).first
-        return (app?.launchDate?.timeIntervalSince1970 ?? 0) * 1000
-    }
+    private static var safariStart: Double { SafariBridge.safariStart }
     private var sessionStart = ProfileSwitcher.safariStart
 
     init(store: TabStore, bridge: SafariBridge) {

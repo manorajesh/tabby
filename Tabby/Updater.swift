@@ -264,6 +264,10 @@ final class Updater {
     }
 
     private static func relaunchApp(_ appURL: URL) {
+        // Started by launchd: it restarts tabby from the new copy itself. (A helper process would
+        // be stopped along with tabby, and a clean exit isn't restarted.) Hidden profile windows
+        // stay hidden across the restart.
+        if LoginItem.isAgent, LoginItem.kickstart(restarting: true) { return }
         let relaunch = Process()
         relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
         relaunch.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$2\"",

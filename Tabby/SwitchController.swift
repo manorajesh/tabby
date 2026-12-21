@@ -98,7 +98,7 @@ final class SwitchController {
         context.tabs = Array(context.tabs.prefix(Settings.historySize))
         session = Session(context: context, selected: reverse ? context.tabs.count - 1 : 1, windowFrame: window?.frame)
         scheduleShow(after: holdDelay)
-        bridge.requestCapture()
+        bridge.requestCapture(profile: context.profile)
     }
 
     private func step(reverse: Bool, isRepeat: Bool) {
@@ -147,7 +147,7 @@ final class SwitchController {
         session = s
         pendingShow?.cancel()
         pendingShow = nil
-        let frame = s.windowFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        let frame = s.windowFrame ?? OverlayPanel.fallbackScreen?.visibleFrame ?? .zero
         overlay.show(tabs: s.context.tabs, profile: s.context.profile, selected: s.selected, over: frame, store: store)
         overlay.announceSelection(after: "Closed")
     }
@@ -178,7 +178,7 @@ final class SwitchController {
         pendingShow?.cancel()
         pendingShow = nil
         guard let s = session, !overlay.isShown else { return }
-        let frame = s.windowFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        let frame = s.windowFrame ?? OverlayPanel.fallbackScreen?.visibleFrame ?? .zero
         overlay.show(tabs: s.context.tabs, profile: s.context.profile, selected: s.selected, over: frame, store: store)
     }
 

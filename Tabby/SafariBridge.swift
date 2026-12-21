@@ -21,6 +21,15 @@ final class SafariBridge {
 
     private var activation: NotificationCenter.ObservationToken?
     private var launch: NotificationCenter.ObservationToken?
+    private var quit: NotificationCenter.ObservationToken?
+    /// Safari has quit.
+    var onQuit: (() -> Void)?
+
+    /// When the running Safari started, in the extension's milliseconds; 0 if it isn't running.
+    static var safariStart: Double {
+        let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+        return (app?.launchDate?.timeIntervalSince1970 ?? 0) * 1000
+    }
 
     init() {
         let workspace = NSWorkspace.shared
@@ -29,6 +38,9 @@ final class SafariBridge {
         }
         launch = workspace.notificationCenter.addObserver(of: workspace, for: .didLaunchApplication) {
             [weak self] message in if message.application.bundleIdentifier == Self.bundleID { self?.onLaunch?() }
+        }
+        quit = workspace.notificationCenter.addObserver(of: workspace, for: .didTerminateApplication) {
+            [weak self] message in if message.application.bundleIdentifier == Self.bundleID { self?.onQuit?() }
         }
         frontmostChanged(workspace.frontmostApplication)
         events.onDenied.withLock {
@@ -317,9 +329,10 @@ final class SafariBridge {
     }
 
     /// Asks the extension to refresh the current tab's thumbnail.
-    func requestCapture() {
+    func requestCapture(profile: String) {
         SFSafariApplication.dispatchMessage(
-            withName: "capture", toExtensionWithIdentifier: Shared.extensionBundleID, userInfo: nil, completionHandler: nil)
+            withName: "capture", toExtensionWithIdentifier: Shared.extensionBundleID, userInfo: ["profile": profile],
+            completionHandler: nil)
     }
 
     /// The URL of the current tab in Safari's front window, straight from Safari, and with

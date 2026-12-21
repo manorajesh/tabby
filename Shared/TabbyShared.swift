@@ -61,7 +61,6 @@ nonisolated struct TabInfo: Codable, Equatable {
     var id: Int
     var title: String
     var url: String
-    var favIconUrl: String?
     var index: Int
     /// The tab's favicon in `Shared.iconsDir`, once the extension has fetched it.
     var icon: String?
@@ -75,6 +74,13 @@ nonisolated struct TabInfo: Codable, Equatable {
 nonisolated struct WindowState: Codable, Equatable {
     var id: Int
     var tabs: [TabInfo]
+    /// A Private Browsing window: dropped from the file once Safari quits.
+    var isPrivate: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, tabs
+        case isPrivate = "private"
+    }
 }
 
 /// Everything one Safari profile's extension instance knows, written as `state/<profile>.json`.
@@ -84,4 +90,6 @@ nonisolated struct ProfileState: Codable, Equatable {
     var focusedAt: Double
     var updatedAt: Double
     var windows: [WindowState]
+    /// The extension's version; nil from one older than 1.10.1.
+    var version: String? = nil
 }

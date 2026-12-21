@@ -29,7 +29,23 @@ enum StatusColor {
 
 /// A clickable menu row with a status symbol on the right, lined up with the switches: a soft
 /// green check when all's well, a soft red mark when something needs doing.
-final class StatusMenuRow: NSView {
+/// A menu row that Return or Space presses while the keyboard has it highlighted, as they do an
+/// ordinary menu item. The menu makes the highlighted row first responder.
+class PressableMenuRow: NSView {
+    func press() {}
+
+    override var acceptsFirstResponder: Bool { true }
+    override var focusRingType: NSFocusRingType { get { .none } set {} }
+
+    override func keyDown(with event: NSEvent) {
+        switch Int(event.keyCode) {
+        case 36, 76, 49: press()   // Return, Enter, Space
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
+final class StatusMenuRow: PressableMenuRow {
     private let label = NSTextField(labelWithString: "")
     private let isGood: Bool
     private let onClick: () -> Void
@@ -84,6 +100,7 @@ final class StatusMenuRow: NSView {
     }
 
     override func mouseUp(with event: NSEvent) { onClick() }
+    override func press() { onClick() }
 
     override func accessibilityPerformPress() -> Bool {
         onClick()
@@ -93,7 +110,7 @@ final class StatusMenuRow: NSView {
 
 /// A menu row that expands or collapses a section in place, like a disclosure triangle.
 /// Clicking a custom-view item doesn't close the menu.
-final class DisclosureRow: NSView {
+final class DisclosureRow: PressableMenuRow {
     var isExpanded = false { didSet { setAccessibilityExpanded(isExpanded) } }
     /// 0 closed … 1 open; turns the chevron from pointing right to pointing down.
     var progress: CGFloat = 0 { didSet { if progress != oldValue { needsDisplay = true } } }
@@ -155,6 +172,7 @@ final class DisclosureRow: NSView {
     }
 
     override func mouseUp(with event: NSEvent) { toggle() }
+    override func press() { toggle() }
 
     /// VoiceOver (and other assistive apps) can open and close the section too.
     override func accessibilityPerformPress() -> Bool {
@@ -228,6 +246,9 @@ final class SliderRow: NSView {
         slider.target = self
         slider.action = #selector(changed)
         value.stringValue = format(initial)
+        slider.setAccessibilityLabel(title)
+        slider.setAccessibilityValueDescription(format(initial))
+        value.setAccessibilityElement(false)
         [self.title, value, slider].forEach(addSubview)
     }
 
@@ -267,6 +288,7 @@ final class SliderRow: NSView {
         if step != nil, !clicked { Self.tick() }
         lastValue = v
         value.stringValue = format(v)
+        slider.setAccessibilityValueDescription(format(v))
         onChange(v)
     }
 
@@ -281,7 +303,7 @@ final class SliderRow: NSView {
 }
 
 /// A labelled switch inside the menu; flipping it doesn't close the menu.
-final class SwitchRow: NSView {
+final class SwitchRow: PressableMenuRow {
     private let title = NSTextField(labelWithString: "")
     private let toggle = MenuSwitch()
     /// Applies the change and returns the resulting state.
@@ -314,6 +336,10 @@ final class SwitchRow: NSView {
 
     @objc private func flipped() {
         toggle.state = onChange(toggle.state == .on) ? .on : .off
+    }
+
+    override func press() {
+        toggle.state = onChange(toggle.state != .on) ? .on : .off
     }
 }
 

@@ -148,7 +148,7 @@ test("reconnecting to tabby backs off while it isn't running", async () => {
         delays.push(retry.ms);
         retry.fn();
     }
-    assert.deepEqual(delays, [2000, 4000, 8000, 16000, 32000, 60000, 60000]);
+    assert.deepEqual(delays, [2000, 4000, 5000, 5000, 5000, 5000, 5000]);
 });
 
 test("the background answers pip.js with the setting and the tab's mute state", async () => {
@@ -295,4 +295,36 @@ test("a retry can arrive first or recover after both window creation attempts fa
     await retry();
     await retry();
     assert.equal(attempts, 3);
+});
+
+test("a failed return to the previous tab follows the tab Safari made current", async () => {
+    const { ids, create, activate, events, tabs } = await setup();
+    create(tab(3));
+    activate(2);
+    activate(3);
+    tabs.update = async () => { throw new Error("closing"); };
+    tabs.query = async () => [tab(1, true)];
+    events["tabs.onRemoved"](3, { windowId: 1 });
+    activate(1);                       // Safari's neighbour, ignored while going back to 2
+    events["tabs.onRemoved"](2, { windowId: 1 });
+    await settle();
+    await settle();
+    assert.deepEqual(ids(), [1]);
+});
+
+test("private windows are marked, phantom windows left out, and an unchanged state isn't sent twice", async () => {
+    const { events, sent, run, tabs } = await setup();
+    tabs.query = async () => [];
+    events["windows.onCreated"]({ id: 8, tabs: [{ ...tab(9, true, 8), incognito: true }] });
+    events["tabs.onCreated"](tab(10, false, -1));
+    run("flush()");
+    const last = sent.filter(m => m.type === "state").at(-1);
+    assert.deepEqual(Array.from(last.windows, w => [w.id, !!w.private]), [[1, false], [8, true]]);
+    assert.equal("favIconUrl" in last.windows[0].tabs[0], false);
+    run("globalThis.states = 0; browser.runtime.sendNativeMessage = async (_, m) => { if (m.type === 'state') states++; return { profile: 'default' }; }");
+    run("flush()");
+    await settle();
+    run("flush()");
+    await settle();
+    assert.equal(run("states"), 1);
 });

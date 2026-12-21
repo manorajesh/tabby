@@ -35,8 +35,12 @@
     document.addEventListener("playing", heard, true);
     document.addEventListener("volumechange", heard, true);
     // An event, not a runtime message listener: one of those in every frame wakes pages up.
+    // A page can send this event too: at most one question a second.
+    let changedAt = 0;
     document.addEventListener("tabby:pip-changed", () => {
         allowed = null;
+        if (Date.now() - changedAt < 1000) return;   // asked again when the page is hidden
+        changedAt = Date.now();
         if (playing()) ask();
     }, true);
 

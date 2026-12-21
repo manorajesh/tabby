@@ -201,6 +201,21 @@ import Testing
         #expect(store.context(windowTitle: nil) == nil)
     }
 
+    @Test func stateFromTheExtension() throws {
+        let json = #"{"profile":"default","focusedWindowId":1,"focusedAt":5,"updatedAt":150,"version":"1.0","windows":[{"id":1,"tabs":[]},{"id":2,"private":true,"tabs":[{"id":3,"title":"T","url":"u","index":0,"icon":null,"audible":false,"muted":false}]}]}"#
+        let state = try JSONDecoder().decode(ProfileState.self, from: Data(json.utf8))
+        #expect(state.windows.map(\.isPrivate) == [nil, true])
+        let store = TabStore(states: [state])
+        #expect(!store.hasExtension(otherThan: "1.0", since: 100))
+        #expect(store.hasExtension(otherThan: "1.1", since: 100))
+        // Not from this Safari session, or Safari isn't running.
+        #expect(!store.hasExtension(otherThan: "1.1", since: 200))
+        #expect(!store.hasExtension(otherThan: "1.1", since: 0))
+        // An extension from before versions were reported.
+        let old = try JSONDecoder().decode(ProfileState.self, from: Data(json.replacingOccurrences(of: #""version":"1.0","#, with: "").utf8))
+        #expect(TabStore(states: [old]).hasExtension(otherThan: "1.0", since: 100))
+    }
+
     @Test func noContextWithoutState() {
         #expect(TabStore(states: []).context(windowTitle: "Mail") == nil)
     }
