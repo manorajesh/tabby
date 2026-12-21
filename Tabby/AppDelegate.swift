@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private let store = TabStore()
+    private var lastKeyRequest = Date.distantPast
     private let bridge = SafariBridge()
     private lazy var controller = SwitchController(store: store, bridge: bridge)
     private lazy var profiles = ProfileSwitcher(store: store, bridge: bridge)
@@ -65,7 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bridge.onQuit = { [weak self] in self?.store.forgetSession() }
         if SafariBridge.safariStart == 0 { store.forgetSession() }
         bridge.handlerKeys = { [weak self] in self?.store.handlerKeys ?? [:] }
-        store.onNeedKey = { [weak self] in self?.bridge.sendHello() }
+        // Any process can post the notification behind this: answer at most every two seconds.
+        store.onNeedKey = { [weak self] in
+            guard let self, -lastKeyRequest.timeIntervalSinceNow > 2 else { return }
+            lastKeyRequest = Date()
+            bridge.sendHello()
+        }
         bridge.sendHello()
         profiles.onWindowFailure = { [weak self] frame, name in
             guard let self else { return }
@@ -184,6 +190,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               profiles: { [weak self] in
                                   self?.profiles.profiles.map { $0.name ?? "unnamed" } ?? [] },
                               moveProfile: { [weak self] in self?.profiles.moveProfile(from: $0, to: $1) },
+                              currentSite: { [weak self] in
+                                  guard let self else { return nil }
+                                  let tab = store.context(windowTitle: bridge.focusedWindow()?.title)?.tabs.first
+                                  return tab.flatMap { Settings.site(of: $0.url) } },
                               showGuide: { [weak self] in self?.showOnboarding() },
                               showAbout: { AppInfo.showAboutPanel() }, updater: updater)
         item.menu = menu.menu

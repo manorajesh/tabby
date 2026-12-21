@@ -38,6 +38,7 @@ final class Updater {
     var relaunch: @MainActor (URL) -> Void = Updater.relaunchApp
 
     private static let latestURL = URL(string: "https://api.github.com/repos/manorajesh/tabby/releases/latest")!
+    nonisolated private static let downloadPrefix = "https://github.com/manorajesh/tabby/releases/download/"
     private static let lastCheckKey = "lastUpdateCheck"
     private static let interval: TimeInterval = 24 * 60 * 60
     private var timer: Timer?
@@ -102,7 +103,9 @@ final class Updater {
               let page = (json["html_url"] as? String).flatMap(URL.init(string:)),
               let assets = json["assets"] as? [[String: Any]],
               let asset = assets.first(where: { ($0["browser_download_url"] as? String)?.hasSuffix(".zip") == true }),
-              let zip = (asset["browser_download_url"] as? String).flatMap(URL.init(string:))
+              let zip = (asset["browser_download_url"] as? String).flatMap(URL.init(string:)),
+              // Only this project's own releases on GitHub are downloaded.
+              zip.absoluteString.hasPrefix(downloadPrefix)
         else { return .failure(.network("GitHub didn't answer as expected.")) }
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
         return .success(Release(version: version, zip: zip, page: page, size: asset["size"] as? Int))
@@ -209,8 +212,9 @@ final class Updater {
                                            newerThan currentVersion: String) throws(UpdateError) {
         guard let bundle = Bundle(url: app), bundle.bundleIdentifier == Bundle(url: current)?.bundleIdentifier,
               let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-              isNewer(version, than: currentVersion)
-        else { throw .invalid("The download isn't a newer tabby.") }
+              isNewer(version, than: currentVersion),
+              bundle.object(forInfoDictionaryKey: "TabbyChannel") as? String != "dev"
+        else { throw .invalid("The download isn't a newer release of tabby.") }
         guard let team = teamIdentifier(of: current), let identifier = bundle.bundleIdentifier else {
             throw .invalid("This copy of tabby isn't signed, so updates can't be checked.")
         }

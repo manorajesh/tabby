@@ -80,6 +80,35 @@ enum Settings {
         }
     }
 
+    /// Thumbnails show a page's layout, pictures and colours with every word painted over, so
+    /// nothing written on a page is kept. Off, they're plain pictures of the page. On by default.
+    static var hideThumbnailText: Bool {
+        get { UserDefaults.standard.object(forKey: "hideThumbnailText") as? Bool ?? true }
+        set {
+            guard newValue != hideThumbnailText else { return }
+            UserDefaults.standard.set(newValue, forKey: "hideThumbnailText")
+            NotificationCenter.default.post(Changed())
+        }
+    }
+
+    /// Sites whose pages never get a thumbnail ("example.com" covers its subdomains too).
+    static var sitesWithoutThumbnails: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "sitesWithoutThumbnails") ?? [] }
+        set {
+            let sites = Array(Set(newValue)).sorted()
+            guard sites != sitesWithoutThumbnails else { return }
+            UserDefaults.standard.set(sites, forKey: "sitesWithoutThumbnails")
+            NotificationCenter.default.post(Changed())
+        }
+    }
+
+    /// The site a page belongs to, as `sitesWithoutThumbnails` lists it: its host without "www.".
+    nonisolated static func site(of url: String) -> String? {
+        guard let components = URLComponents(string: url), ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
+              let host = components.host?.lowercased(), !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
     /// Check GitHub for a new release once a day. On by default.
     static var automaticUpdateChecks: Bool {
         get { UserDefaults.standard.object(forKey: "automaticUpdateChecks") as? Bool ?? true }

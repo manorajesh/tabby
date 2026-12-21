@@ -329,6 +329,8 @@ final class SafariBridge {
         var info: [String: Any] = handlerKeys()
         info["autoPiP"] = Settings.autoPictureInPicture
         info["thumbnails"] = Settings.thumbnails
+        info["hideText"] = Settings.hideThumbnailText
+        info["noThumbnails"] = Settings.sitesWithoutThumbnails
         SFSafariApplication.dispatchMessage(
             withName: "hello", toExtensionWithIdentifier: Shared.extensionBundleID, userInfo: info
         ) { @Sendable error in

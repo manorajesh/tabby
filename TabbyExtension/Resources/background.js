@@ -155,6 +155,13 @@ async function probeIcon(tabId) {
 
 let autoPiP = true;        // tabby's "Picture in Picture on Tab Switch" setting
 let thumbnails = true;     // tabby's "Page Thumbnails" setting
+let hideText = true;       // tabby's "Hide Text in Thumbnails" setting, which the handler applies
+let noThumbnails = [];     // sites that never get a thumbnail ("example.com" covers its subdomains)
+
+function withoutThumbnail(url) {
+    const host = hostOf(url).toLowerCase();
+    return noThumbnails.some((site) => host === site || host.endsWith("." + site));
+}
 
 browser.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== "pip") return;
@@ -204,13 +211,37 @@ function retryFailedIcons() {
     }
 }
 
+// A page names its own icon, so the address is checked before anything is fetched from it: only
+// http(s) (or the icon itself, as data), never plain http for an https page, and nothing on this
+// Mac or the local network unless the page is there too.
+function isLocal(hostname) {
+    const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (h.includes(":")) return h === "::1" || h === "::" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:");
+    const ip = h.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+    if (ip) {
+        const a = Number(ip[1]), b = Number(ip[2]);
+        return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32)
+            || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128);
+    }
+    return !h.includes(".") || /\.(local|localhost|internal|lan|home|home\.arpa)$/.test(h);
+}
+
+function iconAllowed(url, page) {
+    let icon;
+    try { icon = new URL(url); } catch { return false; }
+    if (icon.protocol === "data:") return true;
+    if (!/^https?:$/.test(icon.protocol)) return false;
+    if (page.protocol === "https:" && icon.protocol !== "https:") return false;
+    return icon.hostname === page.hostname || !isLocal(icon.hostname);
+}
+
 // Best first: the icon the page declares, then the site's /favicon.ico.
 function iconSources(t) {
     let page;
     try { page = new URL(t.url); } catch { return []; }
     if (!/^https?:$/.test(page.protocol) || !page.hostname) return [];
     const list = [];
-    if (t.favIconUrl) list.push(t.favIconUrl);
+    if (t.favIconUrl && iconAllowed(t.favIconUrl, page)) list.push(t.favIconUrl);
     const fallback = `${page.protocol}//${page.hostname}/favicon.ico`;
     if (!list.includes(fallback)) list.push(fallback);
     return list;
@@ -414,7 +445,7 @@ async function capture(windowId, tabId) {
         if (!active || (tabId != null && active.id !== tabId)) return;
         // Private pages never get a screenshot on disk; their cards show the site's icon instead.
         if (active.incognito) return;
-        if (await asksForPassword(active.id)) return drop(active.id);
+        if (withoutThumbnail(active.url || "") || (await asksForPassword(active.id))) return drop(active.id);
         const data = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 80 });
         if (data) send({ type: "thumb", tabId: active.id, data });
     } catch (_) {
@@ -630,11 +661,16 @@ async function onAppMessage(message) {
         // tabby has started, changed a setting, or the handler asked: its settings, and the keys
         // the handler seals files with, which only pass through here.
         if (typeof info.thumbnails === "boolean") thumbnails = info.thumbnails;
+        if (typeof info.hideText === "boolean") hideText = info.hideText;
+        if (Array.isArray(info.noThumbnails)) {
+            noThumbnails = info.noThumbnails.map((site) => String(site).toLowerCase());
+            for (const t of tabs.values()) if (withoutThumbnail(t.url)) drop(t.id);
+        }
         if (typeof info.autoPiP === "boolean" && info.autoPiP !== autoPiP) {
             autoPiP = info.autoPiP;
             pipChanged();
         }
-        await send({ type: "key", key: info.key, names: info.names, autoPiP, thumbnails });
+        await send({ type: "key", key: info.key, names: info.names, autoPiP, thumbnails, hideText });
         // Anything the handler couldn't store before can be stored now.
         for (const url of iconFailures.keys()) if (icons.get(url) === null) icons.delete(url);
         iconFailures.clear();

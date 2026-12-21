@@ -48,9 +48,9 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
     /// Everything written to the container is sealed to tabby's key (see `Sealed`). Without the
     /// key (tabby hasn't been opened yet) nothing is written.
-    private func sealed(_ data: Data) -> Data? {
+    private func sealed(_ data: Data, for file: URL) -> Data? {
         guard let key = Self.keys.withLock({ $0 })?.seal else { askForKey(); return nil }
-        return try? Sealed.seal(data, to: key)
+        return try? Sealed.seal(data, to: key, as: Sealed.name(of: file))
     }
 
     /// What tabby.app handed over through the extension, held only in memory: the key files are
@@ -60,6 +60,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         var names: SymmetricKey
         var autoPiP: Bool
         var thumbnails: Bool
+        /// Thumbnails are kept with their text painted over (see `TextHiding`).
+        var hideText: Bool
     }
     private static let keys = Mutex<Keys?>(nil)
     private static let lastAsked = Mutex<Date>(.distantPast)
@@ -71,7 +73,9 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         else { return }
         Self.keys.withLock {
             $0 = Keys(seal: key, names: SymmetricKey(data: names), autoPiP: message["autoPiP"] as? Bool ?? true,
-                      thumbnails: message["thumbnails"] as? Bool ?? true)
+                      thumbnails: message["thumbnails"] as? Bool ?? true,
+                      // An extension from before this setting doesn't pass it on: text stays hidden.
+                      hideText: message["hideText"] as? Bool ?? true)
         }
     }
 
@@ -98,7 +102,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         ]
         if let version = message["version"] as? String { state["version"] = version }
         do {
-            guard let data = sealed(try JSONSerialization.data(withJSONObject: state)) else { return false }
+            guard let data = sealed(try JSONSerialization.data(withJSONObject: state), for: file) else { return false }
             try data.write(to: file, options: .atomic)
             Shared.postDarwin(Shared.stateChangedNote)
             return true
@@ -109,7 +113,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     }
 
     private func writeThumb(_ message: [String: Any], profile: String) {
-        guard Self.keys.withLock({ $0 })?.thumbnails != false,
+        guard let settings = Self.keys.withLock({ $0 }) else { askForKey(); return }
+        guard settings.thumbnails,
               let tabID = message["tabId"] as? Int,
               let dataURL = message["data"] as? String,
               let comma = dataURL.firstIndex(of: ","),
@@ -122,14 +127,21 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: Shared.thumbMaxPixels,
         ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return }
+        guard var image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return }
+        if settings.hideText {
+            // Read at full size, where small text is found. If the text can't be looked for,
+            // no picture is kept.
+            guard let page = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  let hidden = TextHiding.hidingText(in: image, reading: page) else { return }
+            image = hidden
+        }
 
         ensureDir(Shared.thumbsDir)
         guard let file = Shared.thumbFile(profile: profile, tabID: tabID) else { return }
         let jpeg = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
-        guard CGImageDestinationFinalize(dest), let data = sealed(jpeg as Data),
+        guard CGImageDestinationFinalize(dest), let data = sealed(jpeg as Data, for: file),
               (try? data.write(to: file, options: .atomic)) != nil else { return }
         Shared.postDarwin(Shared.thumbsChangedNote)
     }
@@ -166,19 +178,20 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         return found
     }
 
-    /// Stores an icon the extension fetched, if it's an image; returns its file name.
+    /// Stores an icon the extension fetched, if it's an image, as a small PNG drawn here (the
+    /// site's own bytes go no further than this sandbox); returns its file name.
     private func writeIcon(_ message: [String: Any]) -> String? {
         guard let url = message["url"] as? String, let dataURL = message["data"] as? String,
               let comma = dataURL.firstIndex(of: ","),
-              let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
-              let image = NSImage(data: data), image.isValid,
+              let fetched = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
+              let data = IconImage.png(from: fetched),
               let dir = Shared.iconsDir,
               let name = iconName(url, isPrivate: message["private"] as? Bool ?? false)
         else { return nil }
         let file = dir.appending(path: name)
         ensureDir(file.deletingLastPathComponent())
         do {
-            guard let sealed = sealed(data) else { return nil }
+            guard let sealed = sealed(data, for: file) else { return nil }
             try sealed.write(to: file, options: .atomic)
             return name
         } catch {

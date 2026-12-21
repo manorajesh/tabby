@@ -34,7 +34,7 @@ nonisolated enum Shared {
     }
 
     /// The longest edge, in pixels, of a stored thumbnail.
-    static let thumbMaxPixels = 960
+    static let thumbMaxPixels = 640
 
     static var container: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
