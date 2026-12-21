@@ -13,11 +13,17 @@ final class TabStore {
     private(set) var profiles: [String: ProfileState] = [:]
     private var thumbs: [String: (date: Date, image: CGImage)] = [:]
     let favicons = FaviconCache()
+    /// Opens the container's files; nil in tests, which hold their states in memory.
+    private let vault: Vault?
 
     /// Called on the main thread after state or thumbnails change.
     var onChange: (() -> Void)?
 
     init() {
+        let vault = Vault.load()
+        self.vault = vault
+        favicons.vault = vault
+        Self.sealOldFiles(with: vault)
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let observer = Unmanaged.passUnretained(self).toOpaque()
         for name in [Shared.stateChangedNote, Shared.thumbsChangedNote] {
@@ -48,6 +54,7 @@ final class TabStore {
 
     /// A store holding `states`, without watching the shared container: for tests.
     init(states: [ProfileState]) {
+        vault = nil
         update(states)
     }
 
@@ -81,8 +88,10 @@ final class TabStore {
         else { return }
         let decoder = JSONDecoder()
         var loaded: [String: ProfileState] = [:]
+        // The handler seals to this key: put it back if something else replaced it.
+        if vault?.publish() == true { log.error("the container's public key was missing or replaced") }
         for file in files where file.pathExtension == "json" {
-            if let data = try? Data(contentsOf: file), let state = try? decoder.decode(ProfileState.self, from: data) {
+            if let data = vault?.read(file), let state = try? decoder.decode(ProfileState.self, from: data) {
                 loaded[state.profile] = state
             }
         }
@@ -100,10 +109,10 @@ final class TabStore {
         else { return }
         var changed = false
         for file in files where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file), var state = try? JSONDecoder().decode(ProfileState.self, from: data),
+            guard let data = vault?.read(file), var state = try? JSONDecoder().decode(ProfileState.self, from: data),
                   state.windows.contains(where: { $0.isPrivate == true }) else { continue }
             state.windows.removeAll { $0.isPrivate == true }
-            guard let scrubbed = try? JSONEncoder().encode(state) else { continue }
+            guard let scrubbed = (try? JSONEncoder().encode(state)).flatMap({ vault?.seal($0) }) else { continue }
             do { try scrubbed.write(to: file, options: .atomic); changed = true } catch {
                 log.error("private windows: \(error.localizedDescription, privacy: .public)")
             }
@@ -115,6 +124,27 @@ final class TabStore {
     /// tabby: Safari keeps the old one until it reopens.
     func hasExtension(otherThan version: String, since start: Double) -> Bool {
         start > 0 && profiles.values.contains { $0.updatedAt >= start && $0.version != version }
+    }
+
+    /// Files from before tabby encrypted the container, or that nothing asks for any more (an
+    /// old icon, a closed profile's thumbnail), are sealed where they are; ones sealed to a key
+    /// since lost are deleted.
+    private static func sealOldFiles(with vault: Vault) {
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            let dirs = [Shared.stateDir, Shared.thumbsDir, Shared.iconsDir,
+                        Shared.iconsDir?.appending(path: "private", directoryHint: .isDirectory)].compactMap { $0 }
+            for dir in dirs {
+                let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+                for file in files where (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                    guard let handle = try? FileHandle(forReadingFrom: file) else { continue }
+                    let head = (try? handle.read(upToCount: Sealed.magic.count)) ?? Data()
+                    try? handle.close()
+                    // Sealed files are opened (and checked) when they're wanted.
+                    if !Sealed.isSealed(head) { _ = vault.read(file) }
+                }
+            }
+        }
     }
 
     /// Whether the extension has ever sent a tab preview, which needs website access.
@@ -143,6 +173,7 @@ final class TabStore {
                               backing: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)
         decodeSize = size
         let names = wanted
+        guard let vault else { return }
         decodeQueue.async { [weak self] in
             var changes: [String: (date: Date, image: CGImage)?] = [:]
             for name in names {
@@ -150,7 +181,7 @@ final class TabStore {
                 guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                 else { if known[name] != nil { changes[name] = .some(nil) }; continue }
                 if let cached = known[name], cached >= date { continue }
-                if let image = Self.decode(url, size: size) { changes[name] = (date, image) }
+                if let image = Self.decode(url, size: size, vault: vault) { changes[name] = (date, image) }
             }
             guard !changes.isEmpty else { return }
             DispatchQueue.main.async { self?.apply(changes, size: size) }
@@ -188,8 +219,8 @@ final class TabStore {
 
     /// Decodes a thumbnail at exactly the pixel size the overlay draws it (aspect-fill), using
     /// ImageIO's high-quality downscaler: sharp on screen, and no larger in memory than needed.
-    nonisolated private static func decode(_ url: URL, size: DecodeSize) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+    nonisolated private static func decode(_ url: URL, size: DecodeSize, vault: Vault) -> CGImage? {
+        guard let data = vault.read(url), let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? CGFloat, let h = props[kCGImagePropertyPixelHeight] as? CGFloat,
               w > 0, h > 0
@@ -287,6 +318,7 @@ final class FaviconCache {
     private var images: [String: NSImage] = [:]
     private var wanted = Set<String>()
     private var loading = Set<String>()
+    var vault: Vault?
     private let queue = DispatchQueue(label: "dev.mano.tabby.icons", qos: .userInitiated)
     /// Called on the main thread when newly read icons are in.
     var onLoad: (() -> Void)?
@@ -313,11 +345,12 @@ final class FaviconCache {
         guard let dir = Shared.iconsDir else { return }
         let missing = names.filter { images[$0] == nil && !loading.contains($0) }
         guard !missing.isEmpty else { return }
+        guard let vault else { return }
         loading.formUnion(missing)
         queue.async { [weak self] in
             var loaded: [String: NSImage] = [:]
             for name in missing {
-                if let image = NSImage(contentsOf: dir.appending(path: name)), image.isValid { loaded[name] = image }
+                if let data = vault.read(dir.appending(path: name)), let image = NSImage(data: data), image.isValid { loaded[name] = image }
             }
             DispatchQueue.main.async { self?.finish(missing, loaded: loaded) }
         }

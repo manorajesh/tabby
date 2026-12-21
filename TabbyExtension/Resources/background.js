@@ -65,7 +65,11 @@ function flush() {
     const message = { type: "state", focusedWindowId, focusedAt, windows, version: VERSION };
     const body = JSON.stringify(message);
     if (body !== lastState) {
-        send(message).then((reply) => { if (reply) lastState = body; });
+        send(message).then((reply) => {
+            if (reply && reply.stored !== false) lastState = body;
+            // tabby hasn't been opened yet, so nothing can be stored: try again shortly.
+            else if (reply) setTimeout(scheduleFlush, 5000);
+        });
     }
     loadIcons(windows);
 }

@@ -157,6 +157,11 @@ key only while Safari is frontmost, draws the switcher in SwiftUI with Liquid Gl
 with Apple Events (falling back to the extension). A dedicated Swift actor sends Apple Events
 one at a time so the interface stays responsive while Safari replies.
 
+Everything in that container (tab titles and addresses, thumbnails, icons) is encrypted. The
+extension's helper can only write: it seals each file to tabby's public key. The private key is in
+your login keychain, where macOS gives it to tabby alone, so other apps, backups and tools with
+Full Disk Access see only ciphertext. Encrypting costs about a quarter of a millisecond per file.
+
 Favicons are fetched by the extension inside Safari, without cookies, and the app never loads them
 itself. Icons of private windows' tabs are kept apart and deleted when the last private window closes,
 and private tabs never get a thumbnail: their cards show the site's icon. Their titles and addresses
@@ -168,6 +173,7 @@ leave tabby's files when Safari quits.
 | `TabbyExtension/Resources/pip.js` | Picture in Picture when a page with a playing video is hidden |
 | `TabbyExtension/SafariWebExtensionHandler.swift` | Writes state, thumbnails and icons to the App Group |
 | `Tabby/TabStore.swift` | What the extension wrote: recent tabs, thumbnails, icons |
+| `Shared/Sealed.swift`, `Tabby/Vault.swift` | Encryption of the shared container and its keychain key |
 | `Tabby/KeyTap.swift` | Tab and profile shortcuts, Control release |
 | `Tabby/ProfileSwitcher.swift` | Profile order and Safari window switching |
 | `Tabby/SwitchController.swift` | Quick switch vs. switcher |

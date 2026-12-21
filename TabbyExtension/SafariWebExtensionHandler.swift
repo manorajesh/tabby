@@ -19,7 +19,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
         var reply: [String: Any] = ["profile": profile]
         switch message["type"] as? String {
-        case "state": writeState(message, profile: profile)
+        case "state": reply["stored"] = writeState(message, profile: profile)
         case "icon-check": reply["icons"] = existingIcons(message["urls"] as? [String] ?? [])
         case "icon": reply["icon"] = writeIcon(message)
         case "forget-private": forgetPrivateIcons()
@@ -41,9 +41,17 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
-    private func writeState(_ message: [String: Any], profile: String) {
+    /// Everything written to the container is sealed to tabby's key (see `Sealed`). Without the
+    /// key (tabby hasn't been opened yet) nothing is written.
+    private func sealed(_ data: Data) -> Data? {
+        guard let key = Sealed.publicKey() else { return nil }
+        return try? Sealed.seal(data, to: key)
+    }
+
+    /// False if the state couldn't be stored, so the extension sends it again.
+    private func writeState(_ message: [String: Any], profile: String) -> Bool {
         ensureDir(Shared.stateDir)
-        guard let file = Shared.stateFile(profile: profile) else { return }
+        guard let file = Shared.stateFile(profile: profile) else { return false }
         var state: [String: Any] = [
             "profile": profile,
             "focusedWindowId": message["focusedWindowId"] as? Int ?? -1,
@@ -53,11 +61,13 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         ]
         if let version = message["version"] as? String { state["version"] = version }
         do {
-            let data = try JSONSerialization.data(withJSONObject: state)
+            guard let data = sealed(try JSONSerialization.data(withJSONObject: state)) else { return false }
             try data.write(to: file, options: .atomic)
             Shared.postDarwin(Shared.stateChangedNote)
+            return true
         } catch {
             log.error("state write failed: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
@@ -78,14 +88,11 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
         ensureDir(Shared.thumbsDir)
         guard let file = Shared.thumbFile(profile: profile, tabID: tabID) else { return }
-        let tmp = file.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).jpg")
-        guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
-        else { return }
+        let jpeg = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
-        guard CGImageDestinationFinalize(dest), rename(tmp.path, file.path) == 0 else {
-            try? FileManager.default.removeItem(at: tmp)
-            return
-        }
+        guard CGImageDestinationFinalize(dest), let data = sealed(jpeg as Data),
+              (try? data.write(to: file, options: .atomic)) != nil else { return }
         Shared.postDarwin(Shared.thumbsChangedNote)
     }
 
@@ -132,7 +139,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         let file = dir.appending(path: name)
         ensureDir(file.deletingLastPathComponent())
         do {
-            try data.write(to: file, options: .atomic)
+            guard let sealed = sealed(data) else { return nil }
+            try sealed.write(to: file, options: .atomic)
             return name
         } catch {
             log.error("icon write failed: \(error.localizedDescription, privacy: .public)")
