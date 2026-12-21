@@ -1,18 +1,60 @@
 import CoreGraphics
+import ImageIO
 import Vision
 
 /// Hides the words in a picture of a page: each run of text is painted over with a bar in the
 /// text's own colour, as a wireframe would show it. Layout, pictures and colours stay, so tabs can
 /// be told apart, and nothing written on the page reaches the disk. Done on this Mac by Vision.
 nonisolated enum TextHiding {
-    /// `image` with its text painted over, or nil if the text couldn't be looked for (then no
-    /// picture is kept at all). `reading` is the page at full size, where small text is found.
-    static func hidingText(in image: CGImage, reading source: CGImage) -> CGImage? {
+    /// The text finder goes by how tall text is in pixels, so the page is read at no less than
+    /// this many times the thumbnail's size: there, any text still legible in the thumbnail is
+    /// found. A Retina display's picture is that large already; a plain display's is half as
+    /// large, and read as it came (or at the thumbnail's size) ordinary text is missed. Measured,
+    /// not guessed: at 4 times, text is left that can be read back.
+    static let readingScale = 4.5
+
+    /// `image` (a thumbnail of `source`) with its text painted over, or nil if the text couldn't
+    /// be looked for (then no picture is kept at all).
+    static func hidingText(in image: CGImage, from source: CGImageSource) -> CGImage? {
+        let side = Int((Double(max(image.width, image.height)) * readingScale).rounded())
+        guard let page = page(from: source, atLeast: side), let boxes = textBoxes(in: page) else { return nil }
+        return painting(over: boxes, in: image)
+    }
+
+    /// The picture in `source` for the text finder: as it came if its longer side is about `side`
+    /// pixels or more, otherwise drawn that large.
+    ///
+    /// Either way the finder is handed a JPEG to decode itself, never pixels already drawn: it
+    /// works through a JPEG in a third of the memory (93 MB at its peak against 290 MB for the
+    /// same page), which is also why a larger picture isn't made smaller first.
+    static func page(from source: CGImageSource, atLeast side: Int) -> CGImage? {
+        guard let full = CGImageSourceCreateImageAtIndex(source, 0, nil), full.width > 0, full.height > 0 else { return nil }
+        let longest = max(full.width, full.height)
+        if Double(longest) >= Double(side) * 0.9 { return full }
+        let scale = Double(side) / Double(longest)
+        let width = Int((Double(full.width) * scale).rounded()), height = Int((Double(full.height) * scale).rounded())
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(full, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let jpeg = NSMutableData()
+        guard let drawn = context.makeImage(),
+              let destination = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, drawn, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        guard CGImageDestinationFinalize(destination), let larger = CGImageSourceCreateWithData(jpeg, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(larger, 0, nil)
+    }
+
+    /// Where the text is in `source`, in unit space from the bottom left; nil if it couldn't be looked for.
+    static func textBoxes(in source: CGImage) -> [CGRect]? {
         let request = VNDetectTextRectanglesRequest()
         request.reportCharacterBoxes = false
         do { try VNImageRequestHandler(cgImage: source, options: [:]).perform([request]) } catch { return nil }
-        let boxes = (request.results ?? []).map(\.boundingBox)
+        return (request.results ?? []).map(\.boundingBox)
+    }
 
+    static func painting(over boxes: [CGRect], in image: CGImage) -> CGImage? {
         let width = image.width, height = image.height
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,

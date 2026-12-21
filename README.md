@@ -247,6 +247,10 @@ profile shortcuts:
   watched while the switcher is open. Each tab switch costs about 40 ms of CPU across tabby's processes,
   mostly the helper shrinking Safari's screenshot into a thumbnail. Safari also spends roughly 20 ms
   taking that screenshot.
+- **Hiding text (1.12.0).** Finding and painting over a page's text is the helper's largest
+  job now: a thumbnail takes it about 19 ms on a Retina display, and about 50 ms on a plain or a
+  5K one (measured on made-up pages). While it works the helper peaks at roughly 90 to 175 MB,
+  and it settles at about 12 MB. With **Hide Text in Thumbnails** off, a thumbnail takes 4 to 8 ms.
 - **Battery.** Energy impact rounds to zero. Even at a few hundred tab switches a day, the total is
   about 20 seconds of CPU time. Hidden profile windows cost less than open ones: Safari pauses their
   pages. A test page busy on a timer used 17% CPU in a window behind another one, and 0.2% once

@@ -24,7 +24,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         case "icon-check": reply["icons"] = existingIcons(message["urls"] as? [String] ?? [])
         case "icon": reply["icon"] = writeIcon(message)
         case "forget-private": forgetPrivateIcons()
-        case "thumb": writeThumb(message, profile: profile)
+        case "thumb": autoreleasepool { writeThumb(message, profile: profile) }
         case "drop": dropThumbs(message["tabIds"] as? [Int] ?? [], profile: profile)
         case "reset": resetThumbs(profile: profile)
         case "settings":
@@ -129,10 +129,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         ]
         guard var image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return }
         if settings.hideText {
-            // Read at full size, where small text is found. If the text can't be looked for,
-            // no picture is kept.
-            guard let page = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                  let hidden = TextHiding.hidingText(in: image, reading: page) else { return }
+            // If the text can't be looked for, no picture is kept.
+            guard let hidden = TextHiding.hidingText(in: image, from: source) else { return }
             image = hidden
         }
 
