@@ -310,6 +310,49 @@ import Testing
     }
 }
 
+@MainActor struct SealedTests {
+    @Test func onlyThePrivateKeyOpensWhatThePublicKeySealed() throws {
+        let key = Sealed.PrivateKey()
+        let page = Data(#"{"title":"a private search"}"#.utf8)
+        let sealed = try Sealed.seal(page, to: key.publicKey)
+        #expect(Sealed.isSealed(sealed))
+        #expect(sealed.range(of: Data("search".utf8)) == nil)
+        #expect(try Sealed.open(sealed, with: key) == page)
+        // Sealed afresh each time, and closed to any other key or a changed file.
+        #expect(try Sealed.seal(page, to: key.publicKey) != sealed)
+        #expect(throws: (any Error).self) { try Sealed.open(sealed, with: Sealed.PrivateKey()) }
+        var changed = sealed
+        changed[changed.count - 1] ^= 1
+        #expect(throws: (any Error).self) { try Sealed.open(changed, with: key) }
+        #expect(throws: (any Error).self) { try Sealed.open(page, with: key) }
+        #expect(!Sealed.isSealed(page))
+    }
+
+    @Test func iconNamesNeedTheKey() {
+        let vault = Vault(key: Sealed.PrivateKey())
+        let name = Sealed.iconName("https://example.com/favicon.ico", key: vault.iconNamesKey)
+        #expect(name.count == 24)
+        #expect(name == Sealed.iconName("https://example.com/favicon.ico", key: vault.iconNamesKey))
+        #expect(name != Sealed.iconName("https://example.com/favicon.ico", key: Vault(key: Sealed.PrivateKey()).iconNamesKey))
+        #expect(Set(vault.handlerKeys.keys) == ["key", "names"])
+    }
+
+    @Test func vaultSealsOldFilesInPlaceAndDropsOnesItCannotOpen() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = Vault(key: Sealed.PrivateKey())
+        let old = dir.appending(path: "old.json"), lost = dir.appending(path: "lost.json")
+        try Data("plain".utf8).write(to: old)
+        try Sealed.seal(Data("other".utf8), to: Sealed.PrivateKey().publicKey).write(to: lost)
+        #expect(vault.read(old) == Data("plain".utf8))
+        #expect(Sealed.isSealed(try Data(contentsOf: old)))
+        #expect(vault.read(old) == Data("plain".utf8))
+        #expect(vault.read(lost) == nil)
+        #expect(!FileManager.default.fileExists(atPath: lost.path))
+    }
+}
+
 @MainActor struct ProfileShortcutTests {
     private func shortcuts(old: Double, newName: String?) -> [String] {
         let ids = ["default", "old", "other", "new"]

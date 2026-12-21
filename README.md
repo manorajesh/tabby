@@ -168,6 +168,7 @@ leave tabby's files when Safari quits.
 | `TabbyExtension/Resources/pip.js` | Picture in Picture when a page with a playing video is hidden |
 | `TabbyExtension/SafariWebExtensionHandler.swift` | Writes state, thumbnails and icons to the App Group |
 | `Tabby/TabStore.swift` | What the extension wrote: recent tabs, thumbnails, icons |
+| `Shared/Sealed.swift`, `Tabby/Vault.swift` | Encryption of the shared container and its keychain key |
 | `Tabby/KeyTap.swift` | Tab and profile shortcuts, Control release |
 | `Tabby/ProfileSwitcher.swift` | Profile order and Safari window switching |
 | `Tabby/SwitchController.swift` | Quick switch vs. switcher |
@@ -193,6 +194,30 @@ defaults write dev.mano.tabby holdDelayMs 220     # Tab held down: show the swit
 Logs: `log stream --predicate 'subsystem BEGINSWITH "dev.mano.tabby"'`
 
 Icons come from one vector drawing: `swift scripts/make-icons.swift` regenerates them all.
+
+## Privacy and security
+
+Nothing tabby learns about your tabs leaves your Mac. What it has access to, and what it keeps:
+
+- **The extension** can read every page (Safari asks you to allow this, and the switcher works
+  without it, showing titles only). It uses that for three things: a picture of the current page
+  for the switcher, the page's icon, and Picture in Picture.
+- **Pictures of pages** are kept only while the tab is open and Safari is running. Private windows
+  and pages asking for a password get none. Turn them off altogether in Settings → **Page
+  Thumbnails**; cards then show the site's icon.
+- **Everything on disk is encrypted**: tab titles and addresses, pictures, icons. The extension's
+  helper can only write: it seals each file to tabby's public key, which tabby hands it through
+  Safari and which is never on disk. The private key is in your login keychain, where macOS gives
+  it to tabby alone. Other apps, backups and tools with Full Disk Access see only ciphertext, and
+  icon files are named by a keyed hash, so the names don't say which sites they are. Encrypting
+  costs about a quarter of a millisecond per file.
+- **The app** isn't sandboxed: it updates itself, and it uses Accessibility when you've granted
+  it. With Safari control it can read tab addresses and move Safari's windows; it can't run
+  scripts in pages. Releases are signed with a development certificate, not notarized, and don't
+  allow a debugger to attach.
+- **The network**: once a day tabby asks GitHub whether there's a new release (Settings → **Check
+  for Updates Daily**). Site icons are fetched inside Safari, from the site you're already on,
+  without cookies.
 
 ## Performance
 

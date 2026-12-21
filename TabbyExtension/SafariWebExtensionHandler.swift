@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SafariServices
+import Synchronization
 import UniformTypeIdentifiers
 import os
 
@@ -19,14 +20,18 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
         var reply: [String: Any] = ["profile": profile]
         switch message["type"] as? String {
-        case "state": writeState(message, profile: profile)
+        case "state": reply["stored"] = writeState(message, profile: profile)
         case "icon-check": reply["icons"] = existingIcons(message["urls"] as? [String] ?? [])
         case "icon": reply["icon"] = writeIcon(message)
         case "forget-private": forgetPrivateIcons()
         case "thumb": writeThumb(message, profile: profile)
         case "drop": dropThumbs(message["tabIds"] as? [Int] ?? [], profile: profile)
         case "reset": resetThumbs(profile: profile)
-        case "settings": reply["autoPiP"] = Shared.autoPictureInPicture
+        case "settings":
+            let known = Self.keys.withLock { $0 }
+            reply["autoPiP"] = known?.autoPiP ?? Shared.autoPictureInPicture
+            reply["thumbnails"] = known?.thumbnails ?? true
+        case "key": takeKeys(message)
         case "log": log.info("extension [\(profile, privacy: .public)]: \(message["text"] as? String ?? "", privacy: .public)")
         default: break
         }
@@ -41,9 +46,49 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
-    private func writeState(_ message: [String: Any], profile: String) {
+    /// Everything written to the container is sealed to tabby's key (see `Sealed`). Without the
+    /// key (tabby hasn't been opened yet) nothing is written.
+    private func sealed(_ data: Data) -> Data? {
+        guard let key = Self.keys.withLock({ $0 })?.seal else { askForKey(); return nil }
+        return try? Sealed.seal(data, to: key)
+    }
+
+    /// What tabby.app handed over through the extension, held only in memory: the key files are
+    /// sealed to, the key icon files are named with, and the settings the handler enforces.
+    private struct Keys {
+        var seal: Sealed.PublicKey
+        var names: SymmetricKey
+        var autoPiP: Bool
+        var thumbnails: Bool
+    }
+    private static let keys = Mutex<Keys?>(nil)
+    private static let lastAsked = Mutex<Date>(.distantPast)
+
+    private func takeKeys(_ message: [String: Any]) {
+        guard let seal = (message["key"] as? String).flatMap({ Data(base64Encoded: $0) }),
+              let key = try? Sealed.PublicKey(rawRepresentation: seal),
+              let names = (message["names"] as? String).flatMap({ Data(base64Encoded: $0) }), names.count == 32
+        else { return }
+        Self.keys.withLock {
+            $0 = Keys(seal: key, names: SymmetricKey(data: names), autoPiP: message["autoPiP"] as? Bool ?? true,
+                      thumbnails: message["thumbnails"] as? Bool ?? true)
+        }
+    }
+
+    /// Tells tabby.app, if it's running, that the handler needs the key again.
+    private func askForKey() {
+        let ask = Self.lastAsked.withLock { last in
+            guard -last.timeIntervalSinceNow > 2 else { return false }
+            last = Date()
+            return true
+        }
+        if ask { Shared.postDarwin(Shared.needKeyNote) }
+    }
+
+    /// False if the state couldn't be stored, so the extension sends it again.
+    private func writeState(_ message: [String: Any], profile: String) -> Bool {
         ensureDir(Shared.stateDir)
-        guard let file = Shared.stateFile(profile: profile) else { return }
+        guard let file = Shared.stateFile(profile: profile) else { return false }
         var state: [String: Any] = [
             "profile": profile,
             "focusedWindowId": message["focusedWindowId"] as? Int ?? -1,
@@ -53,16 +98,19 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         ]
         if let version = message["version"] as? String { state["version"] = version }
         do {
-            let data = try JSONSerialization.data(withJSONObject: state)
+            guard let data = sealed(try JSONSerialization.data(withJSONObject: state)) else { return false }
             try data.write(to: file, options: .atomic)
             Shared.postDarwin(Shared.stateChangedNote)
+            return true
         } catch {
             log.error("state write failed: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
     private func writeThumb(_ message: [String: Any], profile: String) {
-        guard let tabID = message["tabId"] as? Int,
+        guard Self.keys.withLock({ $0 })?.thumbnails != false,
+              let tabID = message["tabId"] as? Int,
               let dataURL = message["data"] as? String,
               let comma = dataURL.firstIndex(of: ","),
               let raw = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
@@ -78,14 +126,11 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
         ensureDir(Shared.thumbsDir)
         guard let file = Shared.thumbFile(profile: profile, tabID: tabID) else { return }
-        let tmp = file.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).jpg")
-        guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
-        else { return }
+        let jpeg = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
-        guard CGImageDestinationFinalize(dest), rename(tmp.path, file.path) == 0 else {
-            try? FileManager.default.removeItem(at: tmp)
-            return
-        }
+        guard CGImageDestinationFinalize(dest), let data = sealed(jpeg as Data),
+              (try? data.write(to: file, options: .atomic)) != nil else { return }
         Shared.postDarwin(Shared.thumbsChangedNote)
     }
 
@@ -99,9 +144,10 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
     // MARK: Icons
 
-    /// Icons are named by a hash of their URL; private windows' icons live in `private/`.
-    private func iconName(_ url: String, isPrivate: Bool) -> String {
-        let hash = SHA256.hash(data: Data(url.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+    /// Icons are named by a keyed hash of their URL; private windows' icons live in `private/`.
+    private func iconName(_ url: String, isPrivate: Bool) -> String? {
+        guard let key = Self.keys.withLock({ $0 })?.names else { askForKey(); return nil }
+        let hash = Sealed.iconName(url, key: key)
         return isPrivate ? "private/\(hash)" : hash
     }
 
@@ -109,7 +155,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         guard let dir = Shared.iconsDir else { return [:] }
         var found: [String: String] = [:]
         for url in urls {
-            for name in [iconName(url, isPrivate: false), iconName(url, isPrivate: true)]
+            for name in [iconName(url, isPrivate: false), iconName(url, isPrivate: true)].compactMap({ $0 })
             where FileManager.default.fileExists(atPath: dir.appending(path: name).path) {
                 found[url] = name
                 // Still in use: icons no tab has asked for in a month are deleted.
@@ -126,13 +172,14 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
               let comma = dataURL.firstIndex(of: ","),
               let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
               let image = NSImage(data: data), image.isValid,
-              let dir = Shared.iconsDir
+              let dir = Shared.iconsDir,
+              let name = iconName(url, isPrivate: message["private"] as? Bool ?? false)
         else { return nil }
-        let name = iconName(url, isPrivate: message["private"] as? Bool ?? false)
         let file = dir.appending(path: name)
         ensureDir(file.deletingLastPathComponent())
         do {
-            try data.write(to: file, options: .atomic)
+            guard let sealed = sealed(data) else { return nil }
+            try sealed.write(to: file, options: .atomic)
             return name
         } catch {
             log.error("icon write failed: \(error.localizedDescription, privacy: .public)")

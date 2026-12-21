@@ -9,6 +9,8 @@ nonisolated enum Shared {
     /// Darwin notifications posted by the extension handler after it writes to the shared container.
     static let stateChangedNote = "dev.mano.tabby.state-changed"
     static let thumbsChangedNote = "dev.mano.tabby.thumbs-changed"
+    /// The handler has something to store and no key to seal it with (it has just started).
+    static let needKeyNote = "dev.mano.tabby.need-key"
 
     /// Settings the extension reads too: a small property list in the shared container.
     static var settingsFile: URL? { container?.appending(path: "settings.plist", directoryHint: .notDirectory) }
