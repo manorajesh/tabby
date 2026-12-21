@@ -58,6 +58,11 @@ final class ProfileSwitcher {
 
     /// When Safari gives a profile a new ID, keep its old shortcut. Never guess from
     /// position alone or merge two live profiles. Keep the original files untouched.
+    ///
+    /// Safari starts a profile's extension only once that profile has a window, so after Safari
+    /// reopens, a profile may not have reported yet. Of the IDs that share a name and haven't
+    /// reported this session, only the one that reported last is the profile; the others are
+    /// IDs it had before.
     static func shortcutIDs(order: [String], names: [String: String], states: [String: ProfileState],
                             since start: Double) -> [String] {
         let available = order.filter { states[$0] != nil }
@@ -65,10 +70,14 @@ final class ProfileSwitcher {
         return available.compactMap { id in
             var resolved = id
             if id != "default", let name = names[id], let state = states[id], state.updatedAt < start {
-                let live = available.filter {
-                    $0 != "default" && names[$0] == name && (states[$0]?.updatedAt ?? 0) >= start
+                let same = available.filter { $0 != "default" && $0 != id && names[$0] == name }
+                let live = same.filter { (states[$0]?.updatedAt ?? 0) >= start }
+                if live.count == 1 {
+                    resolved = live[0]
+                } else if live.isEmpty, let latest = same.max(by: { (states[$0]?.updatedAt ?? 0) < (states[$1]?.updatedAt ?? 0) }),
+                          (states[latest]?.updatedAt ?? 0) > state.updatedAt {
+                    resolved = latest
                 }
-                if live.count == 1 { resolved = live[0] }
             }
             return used.insert(resolved).inserted ? resolved : nil
         }
@@ -190,7 +199,8 @@ final class ProfileSwitcher {
         if let profile { lastWindow[profile] = window.id }
     }
 
-    var onWindowFailure: ((NSRect) -> Void)?
+    /// Called with the Safari window's frame and the profile's name, if known.
+    var onWindowFailure: ((NSRect, String?) -> Void)?
 
     /// A profile's native messaging port may still be reconnecting. Retry the same request
     /// while waiting for Safari. Older extensions ignore the retry command.
@@ -227,7 +237,19 @@ final class ProfileSwitcher {
         let start = ContinuousClock.now
         var request = WindowRequest()
         var interval = Duration.milliseconds(50)
-        send("newWindow")
+        // Safari starts a profile's extension with the profile's first window of the session.
+        // Until then nothing can answer the request: Safari's own File menu opens that window.
+        let extensionRunning = (store.profiles[target.id]?.updatedAt ?? 0) >= sessionStart
+        if !extensionRunning {
+            guard let name = target.name, bridge.openWindowFromMenu(profileName: name) else {
+                log.error("profile \(target.id, privacy: .public) has no window yet in this Safari session")
+                onWindowFailure?(bridge.cocoaRect(b), target.name)
+                return
+            }
+            log.info("opened the first window of profile \(target.id, privacy: .public) from Safari's menu")
+        } else {
+            send("newWindow")
+        }
         while !Task.isCancelled && !switches.hasPending {
             do { try await Task.sleep(for: interval) } catch { return }
             let ids = await events.windowIDs()
@@ -254,14 +276,14 @@ final class ProfileSwitcher {
             switch request.action(after: elapsed) {
             case .wait: break
             case .retry:
-                if !appeared && ids.contains(front.id) {
+                if extensionRunning && !appeared && ids.contains(front.id) {
                     log.info("retrying profile window request")
                     send("retryNewWindow")
                 }
             case .timeout:
                 log.error("no new window for profile \(target.id, privacy: .public)")
                 self.bridge.refreshExtensionState()
-                onWindowFailure?(bridge.cocoaRect(b))
+                onWindowFailure?(bridge.cocoaRect(b), extensionRunning ? nil : target.name)
                 return
             }
         }

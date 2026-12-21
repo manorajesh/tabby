@@ -90,6 +90,7 @@ final class SwitchController {
             // A window the extension can't see (e.g. Private Browsing without the extension
             // allowed), or one with fewer than two visited tabs so far: behave like Safari's own
             // Control-Tab instead of swallowing the key.
+            log.info("no recent tabs for the front window (title \(window?.title == nil ? "unknown" : "known")): Safari's own tab order")
             keys?.endSession()
             bridge.cycleInTabOrder(reverse: reverse)
             return

@@ -100,6 +100,11 @@ Opening a window requires tabby’s extension in that profile. If an existing wi
 but a new one won’t open, check **Safari → Settings → Profiles** for that profile and
 **Safari → Settings → Extensions** for tabby. After an update, quit and reopen Safari if needed.
 
+Safari starts a profile’s extensions with that profile’s first window after it opens. Until
+then tabby opens the window from Safari’s **File → New Window** menu, which needs
+Accessibility (**System Settings → Privacy & Security → Accessibility**). Without it, open a
+window of that profile from the File menu once; the shortcut works from then on.
+
 Profile Shortcuts are on by default. Turn them off or quit tabby to show hidden windows.
 If a shortcut switches desktops, check Mission
 Control shortcuts in System Settings → Keyboard → Keyboard Shortcuts.

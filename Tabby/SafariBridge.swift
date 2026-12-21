@@ -120,6 +120,61 @@ final class SafariBridge {
         return WindowInfo(frame: cocoaRect(CGRect(origin: pos, size: size)), title: titleValue as? String)
     }
 
+    /// Opens a window of the profile called `profileName` with Safari's own File ▸ New Window ▸
+    /// "New <profile> Window", the only way to open a profile's first window of a Safari session:
+    /// its extension isn't running before that. Needs Accessibility, which tabby never asks for;
+    /// false without it, or if Safari has no such menu item.
+    func openWindowFromMenu(profileName: String) -> Bool {
+        guard AXIsProcessTrusted(), let pid = safariPID else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        func children(_ element: AXUIElement) -> [AXUIElement] {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
+            return value as? [AXUIElement] ?? []
+        }
+        func title(_ element: AXUIElement) -> String {
+            var value: CFTypeRef?
+            AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &value)
+            return value as? String ?? ""
+        }
+        var bar: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &bar) == .success,
+              let bar, CFGetTypeID(bar) == AXUIElementGetTypeID() else { return false }
+        // Apple, Safari, File: the menus keep their places in every language.
+        let menus = children(bar as! AXUIElement)
+        guard menus.count > 2, let file = children(menus[2]).first else { return false }
+        for item in children(file) {
+            guard let submenu = children(item).first else { continue }
+            let items = children(submenu)
+            let titles = items.map(title)
+            guard let i = Self.profileMenuItem(named: profileName, in: titles) else { continue }
+            return AXUIElementPerformAction(items[i], kAXPressAction as CFString) == .success
+        }
+        return false
+    }
+
+    /// Which of a submenu's items opens a window of the profile `name`: the one whose title is the
+    /// name inside wording another item shares ("New … Window", in any language), so that "work"
+    /// doesn't pick "New work 2 Window".
+    nonisolated static func profileMenuItem(named name: String, in titles: [String]) -> Int? {
+        guard !name.isEmpty else { return nil }
+        let matches = titles.indices.filter { i in
+            var search = titles[i].startIndex..<titles[i].endIndex
+            while let range = titles[i].range(of: name, range: search) {
+                let prefix = titles[i][..<range.lowerBound], suffix = titles[i][range.upperBound...]
+                let shared = titles.indices.contains { j in
+                    j != i && titles[j].count > prefix.count + suffix.count
+                        && titles[j].hasPrefix(prefix) && titles[j].hasSuffix(suffix)
+                }
+                if shared && !(prefix.isEmpty && suffix.isEmpty) { return true }
+                search = titles[i].index(after: range.lowerBound)..<titles[i].endIndex
+            }
+            return false
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     /// Window server and AX rects use a top-left origin on the primary display; Cocoa uses bottom-left.
     func cocoaRect(_ r: CGRect) -> NSRect {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0

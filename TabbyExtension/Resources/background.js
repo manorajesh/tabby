@@ -42,6 +42,8 @@ function flush() {
     flushTimer = null;
     const windows = [];
     for (const [windowId, ids] of mru) {
+        // Pages Safari loads ahead of time are tabs in no window, until they replace a real tab.
+        if (windowId < 0) continue;
         const list = [];
         for (const id of ids) {
             const t = tabs.get(id);
