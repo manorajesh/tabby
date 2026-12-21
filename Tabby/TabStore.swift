@@ -48,7 +48,27 @@ final class TabStore {
 
     /// A store holding `states`, without watching the shared container: for tests.
     init(states: [ProfileState]) {
+        update(states)
+    }
+
+    /// For tests: what the extension reports next.
+    func update(_ states: [ProfileState]) {
         profiles = Dictionary(states.map { ($0.profile, $0) }) { a, _ in a }
+        noteFocus()
+    }
+
+    /// The window each profile last reported as focused, and when. Safari reports no focused
+    /// window while another app is in front, and the window again only some 150 ms after Safari
+    /// comes back: a Control-Tab in between still finds the window it was.
+    private var lastFocused: [String: (window: Int, at: Double)] = [:]
+
+    private func noteFocus() {
+        for (id, state) in profiles where state.focusedWindowId >= 0 {
+            lastFocused[id] = (state.focusedWindowId, state.focusedAt)
+        }
+        lastFocused = lastFocused.filter { id, focus in
+            profiles[id]?.windows.contains { $0.id == focus.window } ?? false
+        }
     }
 
     var hasState: Bool { !profiles.isEmpty }
@@ -67,8 +87,34 @@ final class TabStore {
             }
         }
         profiles = loaded
+        noteFocus()
         favicons.load(for: loaded.values.flatMap { $0.windows.flatMap(\.tabs) })
         reloadThumbs()
+    }
+
+    /// Safari has quit, and its private windows with it: their tabs' titles and addresses leave
+    /// the files the extension wrote.
+    func forgetPrivateWindows() {
+        guard let dir = Shared.stateDir,
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        else { return }
+        var changed = false
+        for file in files where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file), var state = try? JSONDecoder().decode(ProfileState.self, from: data),
+                  state.windows.contains(where: { $0.isPrivate == true }) else { continue }
+            state.windows.removeAll { $0.isPrivate == true }
+            guard let scrubbed = try? JSONEncoder().encode(state) else { continue }
+            do { try scrubbed.write(to: file, options: .atomic); changed = true } catch {
+                log.error("private windows: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        if changed { reloadState() }
+    }
+
+    /// Whether a profile's extension running in this Safari session is from another version of
+    /// tabby: Safari keeps the old one until it reopens.
+    func hasExtension(otherThan version: String, since start: Double) -> Bool {
+        start > 0 && profiles.values.contains { $0.updatedAt >= start && $0.version != version }
     }
 
     /// Whether the extension has ever sent a tab preview, which needs website access.
@@ -167,20 +213,31 @@ final class TabStore {
     // MARK: Lookup
 
     /// The MRU list for the Safari window the user is looking at. Safari's window title is the
-    /// active tab's title, which disambiguates windows and profiles; focus order is the fallback.
+    /// active tab's title, after the profile's name once there are profiles ("me — Page"), which
+    /// disambiguates windows and profiles; focus order is the fallback.
     func context(windowTitle: String?) -> Context? {
         var candidates: [(state: ProfileState, window: WindowState)] = []
         for state in profiles.values {
-            for window in state.windows where !window.tabs.isEmpty { candidates.append((state, window)) }
+            // Safari reports tabs it loads ahead of time in no window (id -1).
+            for window in state.windows where window.id >= 0 && !window.tabs.isEmpty { candidates.append((state, window)) }
         }
         func focusRank(_ c: (state: ProfileState, window: WindowState)) -> Double {
-            c.state.focusedWindowId == c.window.id ? c.state.focusedAt : -1
+            guard let focus = lastFocused[c.state.profile], focus.window == c.window.id else { return -1 }
+            return focus.at
         }
         candidates.sort { focusRank($0) > focusRank($1) }
 
-        if let title = windowTitle, !title.isEmpty,
-           let match = candidates.first(where: { $0.window.tabs[0].title == title }) {
-            return Context(profile: match.state.profile, windowId: match.window.id, tabs: match.window.tabs)
+        if let title = windowTitle, !title.isEmpty {
+            // The longest tab title that fits: "B" also ends the window title "me — A — B".
+            var match: (state: ProfileState, window: WindowState)?
+            for c in candidates {
+                let tab = c.window.tabs[0].title
+                guard tab == title || (!tab.isEmpty && title.hasSuffix(" — " + tab)) else { continue }
+                if match == nil || tab.count > match!.window.tabs[0].title.count { match = c }
+            }
+            if let match {
+                return Context(profile: match.state.profile, windowId: match.window.id, tabs: match.window.tabs)
+            }
         }
         guard let best = candidates.first, focusRank(best) >= 0 else { return nil }
         return Context(profile: best.state.profile, windowId: best.window.id, tabs: best.window.tabs)

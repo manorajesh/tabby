@@ -1,5 +1,4 @@
 import AppKit
-import ServiceManagement
 
 /// The menu bar menu. Settings live in a section that expands in place (the menu stays open)
 /// and starts collapsed each time the menu opens.
@@ -8,6 +7,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     private let bridge: SafariBridge
     private let isReady: () -> Bool
+    private let extensionIsOld: () -> Bool
     private let profileNames: () -> [String]
     private let moveProfile: (Int, Int) -> Void
     private let showGuide: () -> Void
@@ -19,12 +19,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
     private lazy var settingsSection: MenuSlide = MenuSlide(menu: menu, anchor: settingsRow)
 
-    init(bridge: SafariBridge, isReady: @escaping () -> Bool, profiles: @escaping () -> [String],
+    init(bridge: SafariBridge, isReady: @escaping () -> Bool, extensionIsOld: @escaping () -> Bool, profiles: @escaping () -> [String],
          moveProfile: @escaping (Int, Int) -> Void,
          showGuide: @escaping () -> Void, showAbout: @escaping () -> Void, updater: Updater) {
         self.bridge = bridge
         self.updater = updater
         self.isReady = isReady
+        self.extensionIsOld = extensionIsOld
         self.profileNames = profiles
         self.moveProfile = moveProfile
         self.showGuide = showGuide
@@ -41,6 +42,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.minimumWidth = (MenuMetrics.titleX + widest + 72).rounded(.up)
     }
 
+    /// Return and Space reach the highlighted row.
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        guard let row = item?.view as? PressableMenuRow, row.window?.firstResponder !== row else { return }
+        row.window?.makeFirstResponder(row)
+    }
+
     // MARK: Building
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -48,15 +55,18 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         bridge.refreshExtensionState()
 
         let ready = isReady()
-        let header = NSMenuItem(title: ready ? "tabby is ready" : "tabby needs the Safari extension",
+        // After an update Safari keeps the old extension running until it reopens.
+        let old = ready && extensionIsOld()
+        let problem = old ? "needs Safari reopened" : "needs the Safari extension"
+        let header = NSMenuItem(title: ready && !old ? "tabby is ready" : "tabby " + problem,
                                 action: nil, keyEquivalent: "")
         header.isEnabled = false
         // The status itself in a soft green or red.
         let font = NSFont.menuFont(ofSize: 0)
         let status = NSMutableAttributedString(string: "tabby ", attributes: [.font: font, .foregroundColor: NSColor.disabledControlTextColor])
-        status.append(NSAttributedString(string: ready ? "is " : "", attributes: [.font: font, .foregroundColor: NSColor.disabledControlTextColor]))
-        status.append(NSAttributedString(string: ready ? "ready" : "needs the Safari extension",
-                                         attributes: [.font: font, .foregroundColor: ready ? StatusColor.good : StatusColor.bad]))
+        status.append(NSAttributedString(string: ready && !old ? "is " : "", attributes: [.font: font, .foregroundColor: NSColor.disabledControlTextColor]))
+        status.append(NSAttributedString(string: ready && !old ? "ready" : problem,
+                                         attributes: [.font: font, .foregroundColor: ready && !old ? StatusColor.good : StatusColor.bad]))
         header.attributedTitle = status
         // Which build this is, so a dev build is never mistaken for a release.
         if AppInfo.isDev { header.subtitle = AppInfo.devLabel }

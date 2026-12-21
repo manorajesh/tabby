@@ -1,5 +1,4 @@
 import AppKit
-import ServiceManagement
 
 /// The first-launch guide: turns on the Safari extension, website access and Safari control,
 /// one step at a time, with each permission's live state. Also reachable from the menu bar.

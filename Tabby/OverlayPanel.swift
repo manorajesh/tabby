@@ -147,6 +147,12 @@ final class OverlayPanel: NSPanel {
         return model.layout.cardFrames.firstIndex { $0.offsetBy(dx: m, dy: m).contains(point) }
     }
 
+    /// Where the pointer is: for a background app, `NSScreen.main` needn't be Safari's display.
+    static var fallbackScreen: NSScreen? {
+        let pointer = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+    }
+
     // MARK: Presenting
 
     func show(tabs: [TabInfo], profile: String, selected: Int, over windowFrame: NSRect, store: TabStore?) {
@@ -155,7 +161,9 @@ final class OverlayPanel: NSPanel {
         let m = Metrics.current
 
         let screen = NSScreen.screens.first { $0.frame.intersects(windowFrame) && $0.frame.contains(NSPoint(x: windowFrame.midX, y: windowFrame.midY)) }
-            ?? NSScreen.main
+            ?? NSScreen.screens.max { $0.frame.intersection(windowFrame).width * $0.frame.intersection(windowFrame).height
+                < $1.frame.intersection(windowFrame).width * $1.frame.intersection(windowFrame).height }
+            ?? Self.fallbackScreen
         let bounds = screen?.visibleFrame ?? windowFrame
         // Fit inside the Safari window (and its screen), leaving a margin.
         let space = NSSize(width: min(windowFrame.width, bounds.width) - 48,
@@ -245,7 +253,9 @@ final class OverlayPanel: NSPanel {
                   forKey: "scale.transform")
         // The glass's refraction builds from none, as the material forms.
         for backdrop in Self.backdrops(in: layer) {
+            // Private: only a CAFilter is known to answer these keys (anything else would raise).
             guard let filter = backdrop.filters?.first as? NSObject,
+                  NSStringFromClass(type(of: filter)) == "CAFilter", filter.responds(to: NSSelectorFromString("name")),
                   let name = filter.value(forKey: "name") as? String else { continue }
             for key in Self.refractionKeys {
                 guard let own = (filter.value(forKey: key) as? NSNumber)?.doubleValue else { continue }

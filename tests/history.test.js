@@ -148,7 +148,7 @@ test("reconnecting to tabby backs off while it isn't running", async () => {
         delays.push(retry.ms);
         retry.fn();
     }
-    assert.deepEqual(delays, [2000, 4000, 8000, 16000, 32000, 60000, 60000]);
+    assert.deepEqual(delays, [2000, 4000, 5000, 5000, 5000, 5000, 5000]);
 });
 
 test("the background answers pip.js with the setting and the tab's mute state", async () => {
@@ -158,6 +158,9 @@ test("the background answers pip.js with the setting and the tab's mute state", 
     const ask = tab => events["runtime.onMessage"]({ type: "pip" }, { tab });
     assert.equal((await ask({ id: 1, mutedInfo: { muted: false } })).pip, true);
     assert.equal((await ask({ id: 1, mutedInfo: { muted: true } })).pip, false);
+    const hidden = tab => events["runtime.onMessage"]({ type: "pip", hidden: true }, { tab });
+    assert.equal((await hidden({ id: 1, active: false, mutedInfo: { muted: false } })).pip, true);
+    assert.equal((await hidden({ id: 1, active: true, mutedInfo: { muted: false } })).pip, false);   // window minimised or hidden
     assert.equal(events["runtime.onMessage"]({ type: "other" }, {}), undefined);
     tabs.query = async () => [tab(1, true), tab(2)];
     events["port.onMessage"]({ name: "settings", userInfo: { autoPiP: false } });
@@ -167,7 +170,7 @@ test("the background answers pip.js with the setting and the tab's mute state", 
 });
 
 // pip.js in a fake page: one video, visibility flipped by hand.
-function page({ allow = true } = {}) {
+function page({ allow = true, switched = true } = {}) {
     const listeners = {}, timers = [], asked = [];
     const on = (target) => (type, fn) => { listeners[target + type] = fn; };
     class HTMLVideoElement {}
@@ -177,7 +180,7 @@ function page({ allow = true } = {}) {
         webkitSetPresentationMode(mode) { this.webkitPresentationMode = mode; } });
     const document = { hidden: false, visibilityState: "visible", pictureInPictureElement: null,
                        querySelectorAll: () => [video], addEventListener: on("document.") };
-    const browser = { runtime: { sendMessage: async () => { asked.push(1); return { pip: allow }; },
+    const browser = { runtime: { sendMessage: async (m) => { asked.push(1); return { pip: allow && (!m.hidden || switched) }; },
                                  onMessage: { addListener() { throw new Error("no listener in pages"); } } } };
     vm.runInContext(pipSource, vm.createContext({ document, browser, HTMLVideoElement, addEventListener: on("window."),
                                                   setTimeout: fn => timers.push(fn) }));
@@ -198,13 +201,13 @@ function page({ allow = true } = {}) {
 }
 const pipSource = require("node:fs").readFileSync(__dirname + "/../TabbyExtension/Resources/pip.js", "utf8");
 
-test("pip.js: a playing video follows the user out of the tab and back, without waiting on a message", async () => {
+test("pip.js: a playing video follows the user out of the tab and back", async () => {
     const p = page();
     await p.play();
     assert.equal(p.asked.length, 1);
     await p.show(false);
     assert.equal(p.video.webkitPresentationMode, "picture-in-picture");
-    assert.equal(p.asked.length, 1);
+    assert.equal(p.asked.length, 2);   // was it a switch to another tab?
     await p.show(true);
     assert.equal(p.video.webkitPresentationMode, "inline");
 });
@@ -222,6 +225,10 @@ test("pip.js: muted, paused, closing or turned off: the video stays put", async 
     closing.pagehide();
     await closing.show(false);
     assert.equal(closing.video.webkitPresentationMode, "inline");
+    const minimised = page({ switched: false });
+    await minimised.play();
+    await minimised.show(false);
+    assert.equal(minimised.video.webkitPresentationMode, "inline");
     const off = page({ allow: false });
     await off.play();
     await off.show(false);
@@ -295,4 +302,36 @@ test("a retry can arrive first or recover after both window creation attempts fa
     await retry();
     await retry();
     assert.equal(attempts, 3);
+});
+
+test("a failed return to the previous tab follows the tab Safari made current", async () => {
+    const { ids, create, activate, events, tabs } = await setup();
+    create(tab(3));
+    activate(2);
+    activate(3);
+    tabs.update = async () => { throw new Error("closing"); };
+    tabs.query = async () => [tab(1, true)];
+    events["tabs.onRemoved"](3, { windowId: 1 });
+    activate(1);                       // Safari's neighbour, ignored while going back to 2
+    events["tabs.onRemoved"](2, { windowId: 1 });
+    await settle();
+    await settle();
+    assert.deepEqual(ids(), [1]);
+});
+
+test("private windows are marked, phantom windows left out, and an unchanged state isn't sent twice", async () => {
+    const { events, sent, run, tabs } = await setup();
+    tabs.query = async () => [];
+    events["windows.onCreated"]({ id: 8, tabs: [{ ...tab(9, true, 8), incognito: true }] });
+    events["tabs.onCreated"](tab(10, false, -1));
+    run("flush()");
+    const last = sent.filter(m => m.type === "state").at(-1);
+    assert.deepEqual(Array.from(last.windows, w => [w.id, !!w.private]), [[1, false], [8, true]]);
+    assert.equal("favIconUrl" in last.windows[0].tabs[0], false);
+    run("globalThis.states = 0; browser.runtime.sendNativeMessage = async (_, m) => { if (m.type === 'state') states++; return { profile: 'default' }; }");
+    run("flush()");
+    await settle();
+    run("flush()");
+    await settle();
+    assert.equal(run("states"), 1);
 });

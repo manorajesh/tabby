@@ -38,21 +38,35 @@ function scheduleFlush() {
     flushTimer = setTimeout(flush, 30);
 }
 
+// What the app last received: a state that says nothing new isn't sent again, so a page whose
+// title keeps changing wakes nothing up.
+let lastState = null;
+const VERSION = browser.runtime.getManifest?.().version ?? null;
+
 function flush() {
     flushTimer = null;
     const windows = [];
     for (const [windowId, ids] of mru) {
+        // Pages Safari loads ahead of time are tabs in no window, until they replace a real tab.
+        if (windowId < 0) continue;
         const list = [];
+        let isPrivate = false;
         for (const id of ids) {
             const t = tabs.get(id);
             if (!t) continue;
-            list.push({ id: t.id, title: t.title || "", url: t.url || "", favIconUrl: t.favIconUrl || null, index: t.index,
+            if (t.incognito) isPrivate = true;
+            list.push({ id: t.id, title: t.title || "", url: t.url || "", index: t.index,
                         icon: iconFor(t) || null, audible: !!t.audible, muted: !!t.muted });
             if (list.length === MAX_TABS) break;
         }
-        windows.push({ id: windowId, tabs: list });
+        // The app drops private windows from the file once Safari quits.
+        windows.push(isPrivate ? { id: windowId, tabs: list, private: true } : { id: windowId, tabs: list });
     }
-    send({ type: "state", focusedWindowId, focusedAt, windows });
+    const message = { type: "state", focusedWindowId, focusedAt, windows, version: VERSION };
+    const body = JSON.stringify(message);
+    if (body !== lastState) {
+        send(message).then((reply) => { if (reply) lastState = body; });
+    }
     loadIcons(windows);
 }
 
@@ -132,14 +146,18 @@ async function probeIcon(tabId) {
 // ---------- picture in picture ----------
 // Like Arc: switch away from a tab playing a video and the video follows you in Picture in Picture;
 // switch back and it returns to the page. pip.js does it inside the page the moment Safari hides
-// it, and asks here first: tabby's setting, and whether Safari has the tab muted.
+// it, and asks here first: tabby's setting, whether Safari has the tab muted, and whether the page
+// was hidden by a switch to another tab.
 
 let autoPiP = true;        // tabby's "Picture in Picture on Tab Switch" setting
 
 browser.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== "pip") return;
     const muted = sender.tab?.mutedInfo?.muted ?? tabs.get(sender.tab?.id)?.muted;
-    return Promise.resolve({ pip: autoPiP && !muted });
+    // Asked as the page is hidden: only when another tab took its place. Its tab is still the
+    // window's current one when the window was minimised or hidden, or Safari was.
+    const switched = !message.hidden || sender.tab?.active === false;
+    return Promise.resolve({ pip: autoPiP && !muted && switched });
 });
 
 // Pages playing video ask again after the setting or a tab's mute changes.
@@ -163,6 +181,22 @@ async function loadSettings() {
 
 const icons = new Map();      // icon URL -> file name in the container, or null if it can't be loaded
 const iconsLoading = new Set();
+const ICON_RETRY_MS = 10 * 60 * 1000;
+const iconFailures = new Map(); // icon URL -> when it failed: tried again later (offline, a server error)
+
+function iconFailed(url) {
+    icons.set(url, null);
+    iconFailures.set(url, Date.now());
+}
+
+function retryFailedIcons() {
+    const now = Date.now();
+    for (const [url, at] of iconFailures) {
+        if (now - at < ICON_RETRY_MS) continue;
+        iconFailures.delete(url);
+        if (icons.get(url) === null) icons.delete(url);
+    }
+}
 
 // Best first: the icon the page declares, then the site's /favicon.ico.
 function iconSources(t) {
@@ -187,6 +221,7 @@ function iconFor(t) {
 
 async function loadIcons(windows) {
     const wanted = new Map(); // icon URL -> private
+    retryFailedIcons();
     for (const w of windows) {
         for (const item of w.tabs) {
             const t = tabs.get(item.id);
@@ -202,16 +237,20 @@ async function loadIcons(windows) {
     if (wanted.size === 0) return;
     for (const url of wanted.keys()) iconsLoading.add(url);
     const known = (await send({ type: "icon-check", urls: [...wanted.keys()] }))?.icons ?? {};
-    for (const [url, isPrivate] of wanted) {
-        icons.set(url, known[url] || (await fetchIcon(url, isPrivate)));
+    // Together: one slow site doesn't hold up the others.
+    await Promise.all([...wanted].map(async ([url, isPrivate]) => {
+        const file = known[url] || (await fetchIcon(url, isPrivate));
+        if (file) icons.set(url, file); else iconFailed(url);
         iconsLoading.delete(url);
-    }
+    }));
     scheduleFlush();
 }
 
 async function fetchIcon(url, isPrivate) {
     try {
-        const response = await fetch(url, { credentials: "omit" });
+        const options = { credentials: "omit", cache: isPrivate ? "no-store" : "default" };
+        if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) options.signal = AbortSignal.timeout(10000);
+        const response = await fetch(url, options);
         if (!response.ok) return null;
         const blob = await response.blob();
         if (blob.size === 0 || blob.size > 1024 * 1024) return null;
@@ -274,8 +313,8 @@ function join(tab) {
 }
 
 const refreshes = new Map();
-async function refreshIndexes(windowId, joinedId) {
-    const token = { joinedId };
+async function refreshIndexes(windowId, joinedId, reconcile = false) {
+    const token = { joinedId, reconcile };
     refreshes.set(windowId, token);
     try {
         const list = await browser.tabs.query({ windowId });
@@ -283,6 +322,11 @@ async function refreshIndexes(windowId, joinedId) {
         for (const tab of list) {
             if ((tab.id === token.joinedId && tab.active) || !tabs.has(tab.id)) join(tab);
             else remember(tab);
+        }
+        // History's head is a tab that never became current: start again from the one that is.
+        const current = list.find((tab) => tab.active);
+        if (token.reconcile && current && !closing.has(windowId) && listFor(windowId)[0] !== current.id) {
+            touch(windowId, current.id);
         }
         scheduleFlush();
     } catch (_) {
@@ -298,6 +342,7 @@ async function seed() {
     closing.clear();
     mru.clear();
     tabs.clear();
+    lastState = null;
     const windows = await browser.windows.getAll({ populate: true });
     for (const w of windows) {
         const list = [...(w.tabs || [])];
@@ -368,7 +413,7 @@ browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
     if (pending && Date.now() < pending.until && tabId !== pending.target) return;
     // A newer activation takes precedence over an in-flight creation snapshot.
     const refresh = refreshes.get(windowId);
-    if (refresh) refresh.joinedId = null;
+    if (refresh) { refresh.joinedId = null; refresh.reconcile = false; }
     // A Start Page may be activated before Safari provides any tab metadata.
     if (!tabs.has(tabId)) {
         remember({ id: tabId, windowId, index: -1 });
@@ -435,7 +480,11 @@ function returnToPrevious(tabId, windowId) {
         return;
     }
     closing.set(windowId, { target, until: Date.now() + CLOSE_WINDOW_MS });
-    browser.tabs.update(target, { active: true }).catch(() => closing.delete(windowId));
+    browser.tabs.update(target, { active: true }).catch(() => {
+        // The target is closing too (several tabs closed at once): Safari's own choice stands.
+        closing.delete(windowId);
+        refreshIndexes(windowId, undefined, true);
+    });
 }
 
 browser.tabs.onMoved.addListener((_tabId, { windowId }) => refreshIndexes(windowId));
@@ -568,13 +617,12 @@ async function onAppMessage(message) {
         // tabby is starting a switch.
         refreshAudible();
         if (focusedWindowId !== WINDOW_NONE) capture(focusedWindowId, null);
-    } else if (name === "resync") {
-        seed();
     }
 }
 
-// While tabby isn't running the connection keeps failing: wait longer each time, up to a minute,
-// and start again from 2 seconds once a connection has lasted.
+// While tabby isn't running the connection keeps failing: wait longer each time, up to five
+// seconds (so tabby's commands arrive soon after it starts), and start again from 2 seconds once a
+// connection has lasted.
 let port = null;
 let retryDelay = 2000;
 function connect() {
@@ -595,7 +643,7 @@ function connect() {
 
 function retry() {
     setTimeout(connect, retryDelay);
-    retryDelay = Math.min(retryDelay * 2, 60000);
+    retryDelay = Math.min(retryDelay * 2, 5000);
 }
 
 connect();

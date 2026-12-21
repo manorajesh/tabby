@@ -10,7 +10,7 @@ import AppKit
 ///     Downloading tabby 1.4.0…       ◔  (progress ring)
 ///     Installing tabby 1.4.0…        ◌
 ///     Couldn't check for updates     !  (soft red)
-final class UpdateRow: NSView {
+final class UpdateRow: PressableMenuRow {
     private let label = NSTextField(labelWithString: "")
     private let spinner = NSProgressIndicator()
     private let updater: Updater
@@ -25,6 +25,8 @@ final class UpdateRow: NSView {
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
         [label, spinner].forEach(addSubview)
+        label.setAccessibilityElement(false)
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         update()
     }
@@ -133,6 +135,7 @@ final class UpdateRow: NSView {
     // MARK: Clicking
 
     override func mouseUp(with event: NSEvent) { perform() }
+    override func press() { perform() }
 
     override func accessibilityPerformPress() -> Bool {
         perform()

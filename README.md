@@ -35,7 +35,8 @@
   With VoiceOver on, tabby reads each tab as you move to it.
 - **Picture in Picture on tab switch**, like Arc: switch away from a tab playing a video (with tabby,
   a click or a new tab) and the video follows you in Picture in Picture; switch back and it returns
-  to the page. Turn it off in Settings → **Picture in Picture on Tab Switch**.
+  to the page. A minimised or hidden window keeps its video, as does a profile you switch away
+  from. Turn it off in Settings → **Picture in Picture on Tab Switch**.
 - **Control-1 through Control-9** switches Safari profiles in place, like Arc spaces.
   [Set up your profiles](#profiles) and choose their order.
 - **Shift-Command-C** copies the current page's URL, like Arc, and a small glass "Copied current URL"
@@ -100,6 +101,11 @@ Opening a window requires tabby’s extension in that profile. If an existing wi
 but a new one won’t open, check **Safari → Settings → Profiles** for that profile and
 **Safari → Settings → Extensions** for tabby. After an update, quit and reopen Safari if needed.
 
+Safari starts a profile’s extensions with that profile’s first window after it opens. Until
+then tabby opens the window from Safari’s **File → New Window** menu, which needs
+Accessibility (**System Settings → Privacy & Security → Accessibility**). Without it, open a
+window of that profile from the File menu once; the shortcut works from then on.
+
 Profile Shortcuts are on by default. Turn them off or quit tabby to show hidden windows.
 If a shortcut switches desktops, check Mission
 Control shortcuts in System Settings → Keyboard → Keyboard Shortcuts.
@@ -153,12 +159,15 @@ one at a time so the interface stays responsive while Safari replies.
 
 Favicons are fetched by the extension inside Safari, without cookies, and the app never loads them
 itself. Icons of private windows' tabs are kept apart and deleted when the last private window closes,
-and private tabs never get a thumbnail: their cards show the site's icon.
+and private tabs never get a thumbnail: their cards show the site's icon. Their titles and addresses
+leave tabby's files when Safari quits.
 
 | File | Job |
 |---|---|
 | `TabbyExtension/Resources/background.js` | Recent tabs per window, thumbnails, favicons |
-| `TabbyExtension/SafariWebExtensionHandler.swift` | Writes state and thumbnails to the App Group |
+| `TabbyExtension/Resources/pip.js` | Picture in Picture when a page with a playing video is hidden |
+| `TabbyExtension/SafariWebExtensionHandler.swift` | Writes state, thumbnails and icons to the App Group |
+| `Tabby/TabStore.swift` | What the extension wrote: recent tabs, thumbnails, icons |
 | `Tabby/KeyTap.swift` | Tab and profile shortcuts, Control release |
 | `Tabby/ProfileSwitcher.swift` | Profile order and Safari window switching |
 | `Tabby/SwitchController.swift` | Quick switch vs. switcher |
@@ -166,6 +175,7 @@ and private tabs never get a thumbnail: their cards show the site's icon.
 | `Tabby/SafariBridge.swift` | Safari permissions, extension messages and window frame |
 | `Tabby/SafariEvents.swift` | Apple Events for tabs and windows on a dedicated serial executor |
 | `Tabby/OnboardingWindow.swift` | Setup guide |
+| `Tabby/Updater.swift` | Checks GitHub for releases, verifies and installs them |
 
 The switcher's glass matches the macOS app switcher by using two private AppKit details: a glass
 variant and an always-active window appearance. If a future macOS removes them, tabby falls back to
@@ -186,7 +196,8 @@ Icons come from one vector drawing: `swift scripts/make-icons.swift` regenerates
 
 ## Performance
 
-Measured on an M-series MacBook (macOS 27.3) with tabby 1.2.0:
+Measured on an M-series MacBook (macOS 27.3) with tabby 1.2.0, before Picture in Picture and
+profile shortcuts:
 
 | | Memory | CPU at idle | CPU per tab switch |
 |---|---|---|---|

@@ -170,6 +170,52 @@ import Testing
         #expect(context.windowId == 1)
     }
 
+    @Test func contextMatchesATitleThatStartsWithTheProfileName() throws {
+        let store = store()
+        let tickets = try #require(store.context(windowTitle: "work — Tickets"))
+        #expect(tickets.profile == "work")
+        #expect(tickets.windowId == 3)
+        #expect(try #require(store.context(windowTitle: "me — Maps")).windowId == 2)
+    }
+
+    /// Safari reports no focused window while another app is in front, and for a moment after
+    /// it comes back; tabs it loads ahead of time are in window -1.
+    @Test func contextKeepsTheLastFocusedWindowWhileSafariReportsNone() throws {
+        let store = store()
+        store.update([
+            ProfileState(profile: "me", focusedWindowId: -1, focusedAt: 200, updatedAt: 300, windows: [
+                WindowState(id: 1, tabs: [tab(10, "Mail", index: 0), tab(11, "News", index: 2)]),
+                WindowState(id: -1, tabs: [tab(40, "Preloaded", index: 0)]),
+            ]),
+            ProfileState(profile: "work", focusedWindowId: -1, focusedAt: 100, updatedAt: 300, windows: [
+                WindowState(id: 3, tabs: [tab(30, "Tickets", index: 0), tab(31, "Wiki", index: 1)]),
+            ]),
+        ])
+        let context = try #require(store.context(windowTitle: nil))
+        #expect(context.profile == "me")
+        #expect(context.windowId == 1)
+        // The window has closed since.
+        store.update([ProfileState(profile: "me", focusedWindowId: -1, focusedAt: 200, updatedAt: 400, windows: [
+            WindowState(id: -1, tabs: [tab(40, "Preloaded", index: 0)]),
+        ])])
+        #expect(store.context(windowTitle: nil) == nil)
+    }
+
+    @Test func stateFromTheExtension() throws {
+        let json = #"{"profile":"default","focusedWindowId":1,"focusedAt":5,"updatedAt":150,"version":"1.0","windows":[{"id":1,"tabs":[]},{"id":2,"private":true,"tabs":[{"id":3,"title":"T","url":"u","index":0,"icon":null,"audible":false,"muted":false}]}]}"#
+        let state = try JSONDecoder().decode(ProfileState.self, from: Data(json.utf8))
+        #expect(state.windows.map(\.isPrivate) == [nil, true])
+        let store = TabStore(states: [state])
+        #expect(!store.hasExtension(otherThan: "1.0", since: 100))
+        #expect(store.hasExtension(otherThan: "1.1", since: 100))
+        // Not from this Safari session, or Safari isn't running.
+        #expect(!store.hasExtension(otherThan: "1.1", since: 200))
+        #expect(!store.hasExtension(otherThan: "1.1", since: 0))
+        // An extension from before versions were reported.
+        let old = try JSONDecoder().decode(ProfileState.self, from: Data(json.replacingOccurrences(of: #""version":"1.0","#, with: "").utf8))
+        #expect(TabStore(states: [old]).hasExtension(otherThan: "1.0", since: 100))
+    }
+
     @Test func noContextWithoutState() {
         #expect(TabStore(states: []).context(windowTitle: "Mail") == nil)
     }
@@ -278,6 +324,31 @@ import Testing
 
     @Test func replacementKeepsShortcutAndDoesNotShiftOtherProfiles() {
         #expect(shortcuts(old: 50, newName: "Work") == ["default", "new", "other"])
+    }
+
+    /// After Safari reopens, a profile without a window hasn't reported: of two IDs with one
+    /// name, the one that reported last is the profile.
+    @Test func olderIDOfAProfileThatHasNotReportedYetIsNotListedTwice() {
+        let states = Dictionary(uniqueKeysWithValues: [("default", 150.0), ("old", 20), ("new", 60), ("other", 30)].map {
+            ($0.0, ProfileState(profile: $0.0, focusedWindowId: -1, focusedAt: 0, updatedAt: $0.1, windows: []))
+        })
+        let names = ["old": "Work", "new": "Work", "other": "Personal"]
+        #expect(ProfileSwitcher.shortcutIDs(order: ["default", "old", "new", "other"], names: names, states: states, since: 100)
+                == ["default", "new", "other"])
+        #expect(ProfileSwitcher.shortcutIDs(order: ["default", "new", "other", "old"], names: names, states: states, since: 100)
+                == ["default", "new", "other"])
+    }
+
+    @Test func profileMenuItems() {
+        let english = ["New me Window", "New dvs Window", "New cmu Window"]
+        #expect(SafariBridge.profileMenuItem(named: "cmu", in: english) == 2)
+        #expect(SafariBridge.profileMenuItem(named: "me", in: english) == 0)
+        #expect(SafariBridge.profileMenuItem(named: "work", in: ["New work Window", "New work 2 Window"]) == 0)
+        #expect(SafariBridge.profileMenuItem(named: "work 2", in: ["New work Window", "New work 2 Window"]) == 1)
+        #expect(SafariBridge.profileMenuItem(named: "cmu", in: ["Neues Fenster „me“", "Neues Fenster „cmu“"]) == 1)
+        #expect(SafariBridge.profileMenuItem(named: "New", in: english) == nil)
+        #expect(SafariBridge.profileMenuItem(named: "gone", in: english) == nil)
+        #expect(SafariBridge.profileMenuItem(named: "cmu", in: ["New cmu Window"]) == nil)
     }
 
     @Test func doesNotGuessFromOrderOrMergeActiveProfiles() {

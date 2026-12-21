@@ -21,7 +21,6 @@ final class MenuSlide {
     private var closedHeight: CGFloat = 0
     private var slide: (from: CGFloat, to: CGFloat, start: CFTimeInterval?, duration: CFTimeInterval)?
     private var link: CADisplayLink?
-    private var frames = 0
     /// While sliding: the table's rows for the section and for what follows it, with their frames
     /// when the section is open.
     private var rows: (section: [(view: NSView, frame: NSRect)], below: [(view: NSView, frame: NSRect)])?
@@ -93,13 +92,10 @@ final class MenuSlide {
         let t = min(1, (link.targetTimestamp - start) / slide.duration)
         let eased = 1 - pow(1 - t, 4)  // ease out: quick start, soft landing
         let closing = slide.to == closedHeight
-        frames += 1
         guard setHeight(slide.from + (slide.to - slide.from) * eased) else {
             return jump(to: !closing, reason: "menu window refused its height")
         }
         guard t >= 1 else { return }
-        log.debug("settings slid \(closing ? "closed" : "open", privacy: .public) in \(self.frames) frames")
-        frames = 0
         stop()
         if closing {
             // The rows below are already where the closed menu puts them: take the section out

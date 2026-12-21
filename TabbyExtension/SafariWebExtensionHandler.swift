@@ -44,13 +44,14 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     private func writeState(_ message: [String: Any], profile: String) {
         ensureDir(Shared.stateDir)
         guard let file = Shared.stateFile(profile: profile) else { return }
-        let state: [String: Any] = [
+        var state: [String: Any] = [
             "profile": profile,
             "focusedWindowId": message["focusedWindowId"] as? Int ?? -1,
             "focusedAt": message["focusedAt"] as? Double ?? 0,
             "updatedAt": Date().timeIntervalSince1970 * 1000,
             "windows": message["windows"] as? [Any] ?? [],
         ]
+        if let version = message["version"] as? String { state["version"] = version }
         do {
             let data = try JSONSerialization.data(withJSONObject: state)
             try data.write(to: file, options: .atomic)
@@ -81,8 +82,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
         else { return }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { return }
-        guard rename(tmp.path, file.path) == 0 else {
+        guard CGImageDestinationFinalize(dest), rename(tmp.path, file.path) == 0 else {
             try? FileManager.default.removeItem(at: tmp)
             return
         }
@@ -112,6 +112,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             for name in [iconName(url, isPrivate: false), iconName(url, isPrivate: true)]
             where FileManager.default.fileExists(atPath: dir.appending(path: name).path) {
                 found[url] = name
+                // Still in use: icons no tab has asked for in a month are deleted.
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: dir.appending(path: name).path)
                 break
             }
         }
@@ -149,9 +151,33 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         forgetPrivateIcons()
         guard let dir = Shared.thumbsDir,
               let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
-        for name in files where name.hasPrefix("\(profile)_") {
+        for name in files where name.hasPrefix("\(profile)_") || Self.isStale(dir.appending(path: name), name: name) {
             try? FileManager.default.removeItem(at: dir.appending(path: name))
         }
+        pruneIcons()
         Shared.postDarwin(Shared.thumbsChangedNote)
+    }
+
+    /// A thumbnail whose writing was cut short, or one of a profile that hasn't run for a month.
+    private static func isStale(_ file: URL, name: String) -> Bool {
+        guard let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        else { return false }
+        let age = -date.timeIntervalSinceNow
+        return name.hasPrefix(".") && name.hasSuffix(".jpg") ? age > 60 : age > iconLifetime
+    }
+
+    private static let iconLifetime: TimeInterval = 30 * 24 * 3600
+
+    /// Icons are kept by URL, and sites change theirs: the ones nothing has used for a month go.
+    private func pruneIcons() {
+        guard let dir = Shared.iconsDir,
+              let files = try? FileManager.default.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey]) else { return }
+        for file in files {
+            guard let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  values.isRegularFile == true, let date = values.contentModificationDate,
+                  -date.timeIntervalSinceNow > Self.iconLifetime else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 }

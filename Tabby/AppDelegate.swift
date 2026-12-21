@@ -62,10 +62,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bridge.onExtensionStateChange = { [weak self] in self?.stateChanged() }
         // Windows hidden for profile shortcuts come back when Safari reopens: hide them again.
         bridge.onLaunch = { [weak self] in self?.profiles.safariLaunched() }
-        profiles.onWindowFailure = { [weak self] frame in
+        bridge.onQuit = { [weak self] in self?.store.forgetPrivateWindows() }
+        if SafariBridge.safariStart == 0 { store.forgetPrivateWindows() }
+        profiles.onWindowFailure = { [weak self] frame, name in
             guard let self else { return }
             if toast == nil { toast = CopyToast() }
-            toast?.show(over: frame, text: CopyToast.profileFailure)
+            toast?.show(over: frame, text: name.map(CopyToast.firstWindow) ?? CopyToast.profileFailure)
         }
         profiles.pruneHiddenWindows()
         bridge.onAutomationChange = { [weak self] in self?.updateStatusIcon() }
@@ -121,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         controller.storeChanged()
         profiles.storeChanged()
+        updateStatusIcon()
     }
 
     // MARK: Copy link
@@ -174,6 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
         updateStatusIcon()
         let menu = StatusMenu(bridge: bridge, isReady: { [weak self] in self?.isReady ?? false },
+                              extensionIsOld: { [weak self] in self?.extensionIsOld ?? false },
                               profiles: { [weak self] in
                                   self?.profiles.profiles.map { $0.name ?? "unnamed" } ?? [] },
                               moveProfile: { [weak self] in self?.profiles.moveProfile(from: $0, to: $1) },
@@ -188,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var issues: [String] {
         var issues: [String] = []
         if !isReady { issues.append("needs the Safari extension") }
+        else if extensionIsOld { issues.append("reopen Safari to finish updating") }
         if Glass.isFallback { issues.append("switcher may look off") }
         if Settings.profileShortcuts, bridge.automationAllowed == false { issues.append("Safari control is off") }
         return issues
@@ -204,6 +209,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var description = warning ? "tabby, " + issues.joined(separator: ", ") : "tabby"
         if AppInfo.isDev { description += ", dev build" }
         button.image?.accessibilityDescription = description
+    }
+
+    /// Safari is still running the extension of the tabby that was installed before.
+    private var extensionIsOld: Bool {
+        store.hasExtension(otherThan: AppInfo.version, since: SafariBridge.safariStart)
     }
 
     private var showsWarning = false

@@ -24,6 +24,10 @@ final class CopyToast: NSPanel {
     static let text = "Copied current URL"
     static let profileFailure = "Can’t open window. Check tabby in Safari → Settings → Profiles."
     static let markdownText = "Copied Markdown link"
+    /// Safari hasn't started tabby in this profile since it opened, and tabby can't use its menus.
+    static func firstWindow(of profile: String) -> String {
+        "Open a \(profile) window from Safari’s File menu once."
+    }
 
     /// The pill fits its message: 200pt for the URL one, wider by however much longer another is.
     private static func width(for text: String) -> CGFloat {
@@ -78,7 +82,7 @@ final class CopyToast: NSPanel {
             instant.disablesAnimations = true
             withTransaction(instant) {
                 model.text = text
-                model.width = Self.width(for: text)
+                model.width = min(Self.width(for: text), Self.widest)
             }
         }
         if phase != .shown { change() }
