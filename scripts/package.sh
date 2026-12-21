@@ -27,10 +27,13 @@ APP=build/Build/Products/Release/tabby.app
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
 codesign --verify --deep --strict "$APP"
 for CODE in "$APP" "$APP"/Contents/PlugIns/*.appex; do
-  if codesign -d --entitlements - --xml "$CODE" 2>/dev/null | grep -q get-task-allow; then
+  # Read into variables first: with pipefail, grep -q closing the pipe early fails the pipeline.
+  ENTITLEMENTS=$(codesign -d --entitlements - --xml "$CODE" 2>/dev/null)
+  if [[ $ENTITLEMENTS == *get-task-allow* ]]; then
     echo "$CODE allows debuggers to attach (get-task-allow)." >&2; exit 1
   fi
-  codesign -dvv "$CODE" 2>&1 | grep -q '^Timestamp=' || { echo "$CODE has no secure timestamp." >&2; exit 1; }
+  SIGNATURE=$(codesign -dvv "$CODE" 2>&1)
+  [[ $SIGNATURE == *$'\n'Timestamp=* ]] || { echo "$CODE has no secure timestamp." >&2; exit 1; }
 done
 CHANNEL=$(/usr/libexec/PlistBuddy -c "Print :TabbyChannel" "$APP/Contents/Info.plist")
 [[ "$CHANNEL" == release ]] || { echo "Built a $CHANNEL build, not a release." >&2; exit 1; }
