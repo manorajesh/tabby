@@ -163,7 +163,7 @@ test("the background answers pip.js with the setting and the tab's mute state", 
     assert.equal((await hidden({ id: 1, active: true, mutedInfo: { muted: false } })).pip, false);   // window minimised or hidden
     assert.equal(events["runtime.onMessage"]({ type: "other" }, {}), undefined);
     tabs.query = async () => [tab(1, true), tab(2)];
-    events["port.onMessage"]({ name: "settings", userInfo: { autoPiP: false } });
+    events["port.onMessage"]({ name: "hello", userInfo: { autoPiP: false, thumbnails: true, key: "k", names: "n" } });
     await settle(); await settle();
     assert.equal((await ask({ id: 1, mutedInfo: { muted: false } })).pip, false);
     assert.deepEqual(told.map(t => t[0]), [1, 2]);   // open pages hear the setting changed
@@ -334,4 +334,22 @@ test("private windows are marked, phantom windows left out, and an unchanged sta
     run("flush()");
     await settle();
     assert.equal(run("states"), 1);
+});
+
+test("no screenshot of a page asking for a password, or with thumbnails off; tabby's keys go to the handler", async () => {
+    const { tabs, sent, run, events } = await setup();
+    let password = true;
+    tabs.query = async () => [tab(1, true)];
+    tabs.executeScript = async () => [false, password];
+    tabs.captureVisibleTab = async () => "data:image/jpeg;base64,AA==";
+    const thumbs = () => sent.filter(m => m.type === "thumb").length;
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 0);
+    password = false;
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 1);
+    await events["port.onMessage"]({ name: "hello", userInfo: { autoPiP: true, thumbnails: false, key: "k", names: "n" } });
+    assert.deepEqual({ ...sent.find(m => m.type === "key") }, { type: "key", key: "k", names: "n", autoPiP: true, thumbnails: false });
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 1);
 });

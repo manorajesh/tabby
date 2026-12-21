@@ -15,6 +15,11 @@ final class TabStore {
     let favicons = FaviconCache()
     /// Opens the container's files; nil in tests, which hold their states in memory.
     private let vault: Vault?
+    /// The extension's handler has no key to seal with (it has just started), or sealed
+    /// something to another key: tabby sends its keys again.
+    var onNeedKey: (() -> Void)?
+    /// The keys the handler needs, for `SafariBridge.sendHello`.
+    var handlerKeys: [String: String] { vault?.handlerKeys ?? [:] }
 
     /// Called on the main thread after state or thumbnails change.
     var onChange: (() -> Void)?
@@ -23,15 +28,26 @@ final class TabStore {
         let vault = Vault.load()
         self.vault = vault
         favicons.vault = vault
+        // Icon files used to be named by a plain hash of their address.
+        if !UserDefaults.standard.bool(forKey: "iconNamesKeyed") {
+            if let icons = Shared.iconsDir { try? FileManager.default.removeItem(at: icons) }
+            UserDefaults.standard.set(true, forKey: "iconNamesKeyed")
+        }
         Self.sealOldFiles(with: vault)
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let observer = Unmanaged.passUnretained(self).toOpaque()
-        for name in [Shared.stateChangedNote, Shared.thumbsChangedNote] {
+        for name in [Shared.stateChangedNote, Shared.thumbsChangedNote, Shared.needKeyNote] {
             CFNotificationCenterAddObserver(center, observer, { _, observer, name, _, _ in
                 guard let observer, let name else { return }
                 let store = Unmanaged<TabStore>.fromOpaque(observer).takeUnretainedValue()
-                let isState = (name.rawValue as String) == Shared.stateChangedNote
-                DispatchQueue.main.async { isState ? store.reloadState() : store.reloadThumbs() }
+                let note = name.rawValue as String
+                DispatchQueue.main.async {
+                    switch note {
+                    case Shared.stateChangedNote: store.reloadState()
+                    case Shared.thumbsChangedNote: store.reloadThumbs()
+                    default: store.onNeedKey?()
+                    }
+                }
             }, name as CFString, nil, .deliverImmediately)
         }
         // A new history size changes which thumbnails are needed; a new switcher size changes the
@@ -40,7 +56,11 @@ final class TabStore {
             self?.settingsWork?.cancel()
             // GCD, not a Task: main-actor tasks wait while a menu tracks, and the sliders are in one.
             let work = DispatchWorkItem {
-                MainActor.assumeIsolated { self?.thumbs.removeAll(); self?.reloadThumbs() }
+                MainActor.assumeIsolated {
+                    if !Settings.thumbnails { self?.deleteThumbnails() }
+                    self?.thumbs.removeAll()
+                    self?.reloadThumbs()
+                }
             }
             self?.settingsWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
@@ -88,12 +108,16 @@ final class TabStore {
         else { return }
         let decoder = JSONDecoder()
         var loaded: [String: ProfileState] = [:]
-        // The handler seals to this key: put it back if something else replaced it.
-        if vault?.publish() == true { log.error("the container's public key was missing or replaced") }
+        var wrongKey = false
         for file in files where file.pathExtension == "json" {
-            if let data = vault?.read(file), let state = try? decoder.decode(ProfileState.self, from: data) {
+            if let data = vault?.read(file, unopenable: { wrongKey = true }),
+               let state = try? decoder.decode(ProfileState.self, from: data) {
                 loaded[state.profile] = state
             }
+        }
+        if wrongKey {
+            log.error("a state file was sealed to another key")
+            onNeedKey?()
         }
         profiles = loaded
         noteFocus()
@@ -101,9 +125,22 @@ final class TabStore {
         reloadThumbs()
     }
 
-    /// Safari has quit, and its private windows with it: their tabs' titles and addresses leave
-    /// the files the extension wrote.
-    func forgetPrivateWindows() {
+    /// Safari has quit: no picture of a page outlives the session it was taken in, and private
+    /// windows' tabs leave the files the extension wrote.
+    func forgetSession() {
+        deleteThumbnails()
+        thumbs.removeAll()
+        forgetPrivateWindows()
+        onChange?()
+    }
+
+    private func deleteThumbnails() {
+        guard let dir = Shared.thumbsDir,
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        for file in files { try? FileManager.default.removeItem(at: file) }
+    }
+
+    private func forgetPrivateWindows() {
         guard let dir = Shared.stateDir,
               let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         else { return }
@@ -155,7 +192,7 @@ final class TabStore {
     func reloadThumbs() {
         var wanted = Set<String>()
         for state in profiles.values {
-            for window in state.windows {
+            for window in state.windows where Settings.thumbnails {
                 for tab in window.tabs.prefix(Settings.historySize) {
                     wanted.insert(Shared.thumbName(profile: state.profile, tabID: tab.id))
                 }

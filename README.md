@@ -157,11 +157,6 @@ key only while Safari is frontmost, draws the switcher in SwiftUI with Liquid Gl
 with Apple Events (falling back to the extension). A dedicated Swift actor sends Apple Events
 one at a time so the interface stays responsive while Safari replies.
 
-Everything in that container (tab titles and addresses, thumbnails, icons) is encrypted. The
-extension's helper can only write: it seals each file to tabby's public key. The private key is in
-your login keychain, where macOS gives it to tabby alone, so other apps, backups and tools with
-Full Disk Access see only ciphertext. Encrypting costs about a quarter of a millisecond per file.
-
 Favicons are fetched by the extension inside Safari, without cookies, and the app never loads them
 itself. Icons of private windows' tabs are kept apart and deleted when the last private window closes,
 and private tabs never get a thumbnail: their cards show the site's icon. Their titles and addresses
@@ -199,6 +194,30 @@ defaults write dev.mano.tabby holdDelayMs 220     # Tab held down: show the swit
 Logs: `log stream --predicate 'subsystem BEGINSWITH "dev.mano.tabby"'`
 
 Icons come from one vector drawing: `swift scripts/make-icons.swift` regenerates them all.
+
+## Privacy and security
+
+Nothing tabby learns about your tabs leaves your Mac. What it has access to, and what it keeps:
+
+- **The extension** can read every page (Safari asks you to allow this, and the switcher works
+  without it, showing titles only). It uses that for three things: a picture of the current page
+  for the switcher, the page's icon, and Picture in Picture.
+- **Pictures of pages** are kept only while the tab is open and Safari is running. Private windows
+  and pages asking for a password get none. Turn them off altogether in Settings → **Page
+  Thumbnails**; cards then show the site's icon.
+- **Everything on disk is encrypted**: tab titles and addresses, pictures, icons. The extension's
+  helper can only write: it seals each file to tabby's public key, which tabby hands it through
+  Safari and which is never on disk. The private key is in your login keychain, where macOS gives
+  it to tabby alone. Other apps, backups and tools with Full Disk Access see only ciphertext, and
+  icon files are named by a keyed hash, so the names don't say which sites they are. Encrypting
+  costs about a quarter of a millisecond per file.
+- **The app** isn't sandboxed: it updates itself, and it uses Accessibility when you've granted
+  it. With Safari control it can read tab addresses and move Safari's windows; it can't run
+  scripts in pages. Releases are signed with a development certificate, not notarized, and don't
+  allow a debugger to attach.
+- **The network**: once a day tabby asks GitHub whether there's a new release (Settings → **Check
+  for Updates Daily**). Site icons are fetched inside Safari, from the site you're already on,
+  without cookies.
 
 ## Performance
 

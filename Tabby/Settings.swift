@@ -69,6 +69,17 @@ enum Settings {
         }
     }
 
+    /// The switcher shows a picture of each page, which the extension takes and tabby keeps
+    /// (encrypted) while the tab is open. Off, cards show the site's icon. On by default.
+    static var thumbnails: Bool {
+        get { UserDefaults.standard.object(forKey: "thumbnails") as? Bool ?? true }
+        set {
+            guard newValue != thumbnails else { return }
+            UserDefaults.standard.set(newValue, forKey: "thumbnails")
+            NotificationCenter.default.post(Changed())
+        }
+    }
+
     /// Check GitHub for a new release once a day. On by default.
     static var automaticUpdateChecks: Bool {
         get { UserDefaults.standard.object(forKey: "automaticUpdateChecks") as? Bool ?? true }

@@ -328,6 +328,15 @@ import Testing
         #expect(!Sealed.isSealed(page))
     }
 
+    @Test func iconNamesNeedTheKey() {
+        let vault = Vault(key: Sealed.PrivateKey())
+        let name = Sealed.iconName("https://example.com/favicon.ico", key: vault.iconNamesKey)
+        #expect(name.count == 24)
+        #expect(name == Sealed.iconName("https://example.com/favicon.ico", key: vault.iconNamesKey))
+        #expect(name != Sealed.iconName("https://example.com/favicon.ico", key: Vault(key: Sealed.PrivateKey()).iconNamesKey))
+        #expect(Set(vault.handlerKeys.keys) == ["key", "names"])
+    }
+
     @Test func vaultSealsOldFilesInPlaceAndDropsOnesItCannotOpen() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

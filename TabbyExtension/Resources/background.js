@@ -154,6 +154,7 @@ async function probeIcon(tabId) {
 // was hidden by a switch to another tab.
 
 let autoPiP = true;        // tabby's "Picture in Picture on Tab Switch" setting
+let thumbnails = true;     // tabby's "Page Thumbnails" setting
 
 browser.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== "pip") return;
@@ -175,6 +176,7 @@ function pipChanged(tabId) {
 async function loadSettings() {
     const reply = await send({ type: "settings" });
     if (typeof reply?.autoPiP === "boolean") autoPiP = reply.autoPiP;
+    if (typeof reply?.thumbnails === "boolean") thumbnails = reply.thumbnails;
 }
 
 // ---------- favicon files ----------
@@ -395,12 +397,24 @@ function scheduleCapture(windowId, tabId, delay) {
     captureTimer = setTimeout(() => capture(windowId, tabId), delay);
 }
 
+// A page asking for a password (a sign-in, a bank's login) gets no screenshot either.
+const PASSWORD_PROBE = `!!document.querySelector("input[type=password]")`;
+async function asksForPassword(tabId) {
+    try {
+        return (await browser.tabs.executeScript(tabId, { code: PASSWORD_PROBE, allFrames: true })).some(Boolean);
+    } catch {
+        return false; // not scriptable: Safari won't capture it either
+    }
+}
+
 async function capture(windowId, tabId) {
+    if (!thumbnails) return;
     try {
         const [active] = await browser.tabs.query({ active: true, windowId });
         if (!active || (tabId != null && active.id !== tabId)) return;
         // Private pages never get a screenshot on disk; their cards show the site's icon instead.
         if (active.incognito) return;
+        if (await asksForPassword(active.id)) return drop(active.id);
         const data = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 80 });
         if (data) send({ type: "thumb", tabId: active.id, data });
     } catch (_) {
@@ -612,11 +626,20 @@ async function onAppMessage(message) {
                 send({ type: "log", text: `create failed: ${e2}` });
             }
         }
-    } else if (name === "settings") {
+    } else if (name === "hello") {
+        // tabby has started, changed a setting, or the handler asked: its settings, and the keys
+        // the handler seals files with, which only pass through here.
+        if (typeof info.thumbnails === "boolean") thumbnails = info.thumbnails;
         if (typeof info.autoPiP === "boolean" && info.autoPiP !== autoPiP) {
             autoPiP = info.autoPiP;
             pipChanged();
         }
+        await send({ type: "key", key: info.key, names: info.names, autoPiP, thumbnails });
+        // Anything the handler couldn't store before can be stored now.
+        for (const url of iconFailures.keys()) if (icons.get(url) === null) icons.delete(url);
+        iconFailures.clear();
+        lastState = null;
+        flush();
     } else if (name === "capture") {
         // tabby is starting a switch.
         refreshAudible();

@@ -4,9 +4,11 @@ import Foundation
 /// What tabby keeps in the shared container (tab titles and addresses, page thumbnails, site
 /// icons) is encrypted, so no other app can read which pages are open by reading the files.
 ///
-/// The Safari extension's handler only ever writes: it seals each file to tabby's public key,
-/// which sits beside the files. Only tabby.app has the private key, in the login keychain, where
-/// macOS lets no other app read it without asking. Nothing in the container can open the files.
+/// The Safari extension's handler only ever writes: it seals each file to tabby's public key.
+/// Only tabby.app has the private key, in the login keychain, where macOS lets no other app read
+/// it without asking. The public key isn't kept on disk either, where something could swap it for
+/// its own: tabby hands it to the handler through Safari (app to extension to handler), a route
+/// only tabby can send on, and the handler holds it in memory.
 nonisolated enum Sealed {
     typealias PublicKey = Curve25519.KeyAgreement.PublicKey
     typealias PrivateKey = Curve25519.KeyAgreement.PrivateKey
@@ -33,11 +35,12 @@ nonisolated enum Sealed {
         return try recipient.open(data[(start + keyLength)...])
     }
 
-    /// tabby's public key, which the handler seals to. Not a secret.
-    static var publicKeyFile: URL? { Shared.container?.appending(path: "key.pub", directoryHint: .notDirectory) }
+    /// Where 1.10's first encrypted builds kept the public key; removed at launch.
+    static var oldPublicKeyFile: URL? { Shared.container?.appending(path: "key.pub", directoryHint: .notDirectory) }
 
-    static func publicKey() -> PublicKey? {
-        guard let file = publicKeyFile, let data = try? Data(contentsOf: file) else { return nil }
-        return try? PublicKey(rawRepresentation: data)
+    /// The name of a site icon's file: a keyed hash of its address, so the names say nothing
+    /// about the sites (a plain hash would confirm a guess).
+    static func iconName(_ url: String, key: SymmetricKey) -> String {
+        HMAC<SHA256>.authenticationCode(for: Data(url.utf8), using: key).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 }

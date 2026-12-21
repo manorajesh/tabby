@@ -318,13 +318,21 @@ final class SafariBridge {
         }
     }
 
-    /// Tells the running extension the settings it uses; it asks for them itself when it starts.
-    func sendSettings() {
+    /// The keys the extension's handler seals files with (see `Sealed`), from the store.
+    var handlerKeys: () -> [String: String] = { [:] }
+
+    /// Tells the running extension the settings it uses, and hands its handler tabby's keys: at
+    /// launch, when a setting changes, and when the handler asks. Not while Safari isn't running
+    /// (the message would open it).
+    func sendHello() {
+        guard Self.safariStart > 0 else { return }
+        var info: [String: Any] = handlerKeys()
+        info["autoPiP"] = Settings.autoPictureInPicture
+        info["thumbnails"] = Settings.thumbnails
         SFSafariApplication.dispatchMessage(
-            withName: "settings", toExtensionWithIdentifier: Shared.extensionBundleID,
-            userInfo: ["autoPiP": Settings.autoPictureInPicture]
+            withName: "hello", toExtensionWithIdentifier: Shared.extensionBundleID, userInfo: info
         ) { @Sendable error in
-            if let error { log.error("dispatch settings failed: \(error.localizedDescription, privacy: .public)") }
+            if let error { log.error("dispatch hello failed: \(error.localizedDescription, privacy: .public)") }
         }
     }
 

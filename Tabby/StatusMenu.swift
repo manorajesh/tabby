@@ -194,7 +194,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             viewItem(SwitchRow(title: "Picture in Picture on Tab Switch", isOn: Settings.autoPictureInPicture) {
                 [weak self] on in
                 Settings.autoPictureInPicture = on
-                self?.bridge.sendSettings()
+                self?.bridge.sendHello()
+                return on
+            }),
+            viewItem(SwitchRow(title: "Page Thumbnails", isOn: Settings.thumbnails) { [weak self] on in
+                Settings.thumbnails = on
+                self?.bridge.sendHello()
                 return on
             }),
             viewItem(SwitchRow(title: "Launch at Login", isOn: LoginItem.isEnabled,
