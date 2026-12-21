@@ -146,14 +146,18 @@ async function probeIcon(tabId) {
 // ---------- picture in picture ----------
 // Like Arc: switch away from a tab playing a video and the video follows you in Picture in Picture;
 // switch back and it returns to the page. pip.js does it inside the page the moment Safari hides
-// it, and asks here first: tabby's setting, and whether Safari has the tab muted.
+// it, and asks here first: tabby's setting, whether Safari has the tab muted, and whether the page
+// was hidden by a switch to another tab.
 
 let autoPiP = true;        // tabby's "Picture in Picture on Tab Switch" setting
 
 browser.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== "pip") return;
     const muted = sender.tab?.mutedInfo?.muted ?? tabs.get(sender.tab?.id)?.muted;
-    return Promise.resolve({ pip: autoPiP && !muted });
+    // Asked as the page is hidden: only when another tab took its place. Its tab is still the
+    // window's current one when the window was minimised or hidden, or Safari was.
+    const switched = !message.hidden || sender.tab?.active === false;
+    return Promise.resolve({ pip: autoPiP && !muted && switched });
 });
 
 // Pages playing video ask again after the setting or a tab's mute changes.

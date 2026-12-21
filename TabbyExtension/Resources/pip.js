@@ -1,7 +1,7 @@
 // tabby: Picture in Picture on tab switch, from inside the page. The moment Safari hides a page
-// (another tab, a new tab, a click in the tab bar), a video playing there with sound goes into
-// Picture in Picture; when the page shows again, the video tabby moved comes back. Nothing runs
-// until a video plays with sound or the page is hidden.
+// for another tab (a switch, a new tab, a click in the tab bar), a video playing there with sound
+// goes into Picture in Picture; when the page shows again, the video tabby moved comes back.
+// Nothing runs until a video plays with sound or the page is hidden.
 "use strict";
 (() => {
     let moved = null;      // the video tabby put into Picture in Picture
@@ -54,11 +54,13 @@
         }
         const v = playing();
         if (!v || allowed === false) return;
-        // After this event a closing tab gets pagehide: leave its video alone. Without an answer
-        // yet (asked too early, say while Safari was starting), ask now and go once it's in.
+        // After this event a closing tab gets pagehide: leave its video alone. One more question
+        // (a millisecond or two): was it a switch to another tab? A minimised or hidden window
+        // keeps its video.
         setTimeout(async () => {
-            if (allowed === null) await ask();
-            if (!allowed || leaving || !document.hidden || v.paused || v.webkitPresentationMode !== "inline") return;
+            let switched = false;
+            try { switched = !!(await browser.runtime.sendMessage({ type: "pip", hidden: true }))?.pip; } catch { /* tabby reloading */ }
+            if (!switched || leaving || !document.hidden || v.paused || v.webkitPresentationMode !== "inline") return;
             v.webkitSetPresentationMode("picture-in-picture");
             moved = v;
         }, 0);
