@@ -77,6 +77,7 @@ function flush() {
 // Closed tabs' thumbnails go in one message, however many tabs a closing window had.
 const drops = [];
 function drop(tabId) {
+    captured.delete(tabId);
     if (drops.push(tabId) > 1) return;
     setTimeout(() => send({ type: "drop", tabIds: drops.splice(0) }), 30);
 }
@@ -109,6 +110,7 @@ function remember(tab) {
         incognito: tab.incognito ?? prev.incognito ?? false,
         audible: tab.audible ?? prev.audible ?? false,
         muted: tab.mutedInfo?.muted ?? prev.muted ?? false,
+        loading: tab.status ? tab.status === "loading" : (prev.loading ?? false),
     });
 }
 
@@ -342,7 +344,7 @@ function join(tab) {
     lastActivation.delete(tab.windowId);
     if (tab.active) {
         touch(tab.windowId, tab.id);
-        scheduleCapture(tab.windowId, tab.id, 250);
+        captureOnArrival(tab.windowId, tab.id);
     } else {
         ids.splice(1, 0, tab.id);
     }
@@ -379,6 +381,7 @@ async function seed() {
     closing.clear();
     mru.clear();
     tabs.clear();
+    captured.clear();
     lastState = null;
     const windows = await browser.windows.getAll({ populate: true });
     for (const w of windows) {
@@ -428,6 +431,24 @@ function scheduleCapture(windowId, tabId, delay) {
     captureTimer = setTimeout(() => capture(windowId, tabId), delay);
 }
 
+// A tab that becomes current is captured a quarter of a second later. One still loading is left
+// alone until it has loaded (its capture comes then): a picture of half a page would be replaced
+// at once, and taking it gets in the way of the load. A page that never finishes still gets one.
+const ARRIVED_MS = 250, STILL_LOADING_MS = 3000;
+function captureOnArrival(windowId, tabId) {
+    scheduleCapture(windowId, tabId, tabs.get(tabId)?.loading ? STILL_LOADING_MS : ARRIVED_MS);
+}
+
+// What each tab's stored thumbnail was taken from. Coming back to a page that looks the same,
+// or one switch after another, gives Safari's picture again bit for bit: it isn't sent to the
+// handler (which would find its text and write it out) a second time.
+const captured = new Map();   // tabId -> fingerprint of the picture
+function fingerprint(data) {
+    let hash = 0x811c9dc5;   // FNV-1a
+    for (let i = 0; i < data.length; i++) hash = Math.imul(hash ^ data.charCodeAt(i), 0x01000193);
+    return `${data.length}:${hash >>> 0}`;
+}
+
 // A page asking for a password (a sign-in, a bank's login) gets no screenshot either.
 const PASSWORD_PROBE = `!!document.querySelector("input[type=password]")`;
 async function asksForPassword(tabId) {
@@ -447,7 +468,12 @@ async function capture(windowId, tabId) {
         if (active.incognito) return;
         if (withoutThumbnail(active.url || "") || (await asksForPassword(active.id))) return drop(active.id);
         const data = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 80 });
-        if (data) send({ type: "thumb", tabId: active.id, data });
+        if (!data) return;
+        const print = fingerprint(data);
+        if (captured.get(active.id) === print) return;
+        captured.delete(active.id);
+        const reply = await send({ type: "thumb", tabId: active.id, data });
+        if (reply?.stored && tabs.has(active.id)) captured.set(active.id, print);
     } catch (_) {
         // Pages Safari won't capture (start page, other extensions' pages) keep their old thumbnail.
     }
@@ -474,7 +500,7 @@ browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
         touch(windowId, tabId);
     }
     scheduleFlush();
-    scheduleCapture(windowId, tabId, 250);
+    captureOnArrival(windowId, tabId);
     if (!tabs.get(tabId)?.favIconUrl) probeIcon(tabId);
 });
 
@@ -502,6 +528,7 @@ browser.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
     lastActivation.delete(windowId);
     detach(tabId, windowId);
     tabs.delete(tabId);
+    captured.delete(tabId);
     if (isWindowClosing && listFor(windowId).length === 0) mru.delete(windowId);
     drop(tabId);
     if (!isWindowClosing) refreshIndexes(windowId);
@@ -671,7 +698,9 @@ async function onAppMessage(message) {
             pipChanged();
         }
         await send({ type: "key", key: info.key, names: info.names, autoPiP, thumbnails, hideText });
-        // Anything the handler couldn't store before can be stored now.
+        // Anything the handler couldn't store before can be stored now, and thumbnails are taken
+        // afresh: tabby deletes them when their settings change.
+        captured.clear();
         for (const url of iconFailures.keys()) if (icons.get(url) === null) icons.delete(url);
         iconFailures.clear();
         lastState = null;

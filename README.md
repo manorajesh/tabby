@@ -251,6 +251,12 @@ profile shortcuts:
   job now: a thumbnail takes it about 19 ms on a Retina display, and about 50 ms on a plain or a
   5K one (measured on made-up pages). While it works the helper peaks at roughly 90 to 175 MB,
   and it settles at about 12 MB. With **Hide Text in Thumbnails** off, a thumbnail takes 4 to 8 ms.
+  A picture that hasn't changed since the tab's last one isn't sent to the helper again, and a
+  tab that is still loading isn't captured until it has loaded.
+- **Page loads (1.12.0).** A local test page took 128 ms to load with tabby and 124 ms with a
+  blank extension in its place, a difference inside the run-to-run spread. On a page with twelve
+  embedded frames, the longest hitch in the two seconds after loading was 112 ms with tabby and
+  89 ms without: the screenshot and the password check, which runs in every frame.
 - **Battery.** Energy impact rounds to zero. Even at a few hundred tab switches a day, the total is
   about 20 seconds of CPU time. Hidden profile windows cost less than open ones: Safari pauses their
   pages. A test page busy on a timer used 17% CPU in a window behind another one, and 0.2% once

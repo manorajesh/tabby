@@ -24,7 +24,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         case "icon-check": reply["icons"] = existingIcons(message["urls"] as? [String] ?? [])
         case "icon": reply["icon"] = writeIcon(message)
         case "forget-private": forgetPrivateIcons()
-        case "thumb": autoreleasepool { writeThumb(message, profile: profile) }
+        case "thumb": reply["stored"] = autoreleasepool { writeThumb(message, profile: profile) }
         case "drop": dropThumbs(message["tabIds"] as? [Int] ?? [], profile: profile)
         case "reset": resetThumbs(profile: profile)
         case "settings":
@@ -112,36 +112,38 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         }
     }
 
-    private func writeThumb(_ message: [String: Any], profile: String) {
-        guard let settings = Self.keys.withLock({ $0 }) else { askForKey(); return }
+    /// True once the thumbnail is on disk: the extension then doesn't send the same picture again.
+    private func writeThumb(_ message: [String: Any], profile: String) -> Bool {
+        guard let settings = Self.keys.withLock({ $0 }) else { askForKey(); return false }
         guard settings.thumbnails,
               let tabID = message["tabId"] as? Int,
               let dataURL = message["data"] as? String,
               let comma = dataURL.firstIndex(of: ","),
               let raw = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
               let source = CGImageSourceCreateWithData(raw as CFData, nil)
-        else { return }
+        else { return false }
 
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: Shared.thumbMaxPixels,
         ]
-        guard var image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return }
+        guard var image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return false }
         if settings.hideText {
             // If the text can't be looked for, no picture is kept.
-            guard let hidden = TextHiding.hidingText(in: image, from: source) else { return }
+            guard let hidden = TextHiding.hidingText(in: image, from: source) else { return false }
             image = hidden
         }
 
         ensureDir(Shared.thumbsDir)
-        guard let file = Shared.thumbFile(profile: profile, tabID: tabID) else { return }
+        guard let file = Shared.thumbFile(profile: profile, tabID: tabID) else { return false }
         let jpeg = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else { return }
+        guard let dest = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else { return false }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
         guard CGImageDestinationFinalize(dest), let data = sealed(jpeg as Data, for: file),
-              (try? data.write(to: file, options: .atomic)) != nil else { return }
+              (try? data.write(to: file, options: .atomic)) != nil else { return false }
         Shared.postDarwin(Shared.thumbsChangedNote)
+        return true
     }
 
     private func dropThumbs(_ tabIDs: [Int], profile: String) {

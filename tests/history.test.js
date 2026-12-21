@@ -383,3 +383,39 @@ test("a site set to have no thumbnails gets none, and loses the ones it had", as
     assert.equal(count("thumb"), 1);
     assert.equal(await run(`withoutThumbnail("https://notexample.com/")`), false);
 });
+
+test("a picture that hasn't changed isn't sent again, and a tab still loading waits for its page", async () => {
+    const { tabs, sent, run, events, activate, timeouts } = await setup();
+    // The handler says when a thumbnail is on disk.
+    const native = sent.push.bind(sent);
+    sent.push = (message) => { native(message); return sent.length; };
+    await run(`send = async (message) => { browser.runtime.sendNativeMessage("", message); return message.type === "thumb" ? { stored: true } : {}; }`);
+    let picture = "data:image/jpeg;base64,AAAA";
+    tabs.query = async () => [tab(1, true)];
+    tabs.executeScript = async () => [false];
+    tabs.captureVisibleTab = async () => picture;
+    const thumbs = () => sent.filter(m => m.type === "thumb").length;
+    await run("capture(1, 1)");
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 1);
+    picture = "data:image/jpeg;base64,AAAB";
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 2);
+    // tabby deleted its thumbnails (a setting changed): the same picture is wanted again.
+    await events["port.onMessage"]({ name: "hello", userInfo: { key: "k", names: "n" } });
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 3);
+    // So is a closed tab's id, if Safari gives it to another tab.
+    await run("drop(1)");
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 4);
+
+    const delay = () => timeouts.filter(t => t.ms === 250 || t.ms === 3000).at(-1).ms;
+    events["tabs.onUpdated"](2, { status: "loading" }, { ...tab(2), status: "loading" });
+    activate(2);
+    assert.equal(delay(), 3000);
+    events["tabs.onUpdated"](2, { status: "complete" }, { ...tab(2), status: "complete" });
+    activate(1);
+    activate(2);
+    assert.equal(delay(), 250);
+});
