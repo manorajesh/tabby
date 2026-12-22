@@ -93,6 +93,19 @@ final class SafariBridge {
         }
     }
 
+    var isFrontmost: Bool { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Self.bundleID }
+
+    /// For an action from the Shortcuts app, which can come before Safari was ever in front: finds
+    /// the running Safari and whether tabby may control it, asking if macOS never has. nil if
+    /// Safari isn't open.
+    func controlForAction() async -> AutomationState? {
+        guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first else { return nil }
+        safariPID = safari.processIdentifier
+        return await withCheckedContinuation { done in
+            automationState(ask: mayPromptForAutomation()) { done.resume(returning: $0) }
+        }
+    }
+
     // MARK: Accessibility
 
     struct WindowInfo {
@@ -240,6 +253,9 @@ final class SafariBridge {
         Task.immediate {
             if tab.index >= 0, !tab.url.isEmpty, await events.switchTo(index: tab.index + 1, url: tab.url) {
                 logSwitch(since: start)
+            } else if tab.id < 0 {
+                // Found by searching: the extension doesn't know it, but it may only have moved.
+                if await !events.switchTo(url: tab.url) { NSSound.beep() }
             } else if let page = await events.currentPage(title: true), !page.canBe(oneOf: front), !page.matches(tab) {
                 elsewhere()
             } else {
@@ -293,11 +309,20 @@ final class SafariBridge {
         }
     }
 
-    /// Safari's ordinary next/previous tab, used where Tabby has no recent-tab list.
+    /// Safari's ordinary next/previous tab, used where Tabby has no recent-tab list. Only Safari
+    /// itself can do that, so without Safari control the key does nothing, and tabby says why.
     func cycleInTabOrder(reverse: Bool) {
-        guard automationAllowed != false else { return }
-        Task.immediate { await events.cycle(reverse: reverse) }
+        Task.immediate {
+            await events.cycle(reverse: reverse)
+            if controlIsOff { onControlNeeded?("⌃Tab") }
+        }
     }
+
+    /// Called with the shortcut that can't work because Safari control is off.
+    var onControlNeeded: ((String) -> Void)?
+
+    /// Whether macOS is known not to let tabby control Safari, from the moment Safari says so.
+    var controlIsOff: Bool { events.allowed.withLock { $0 } == false }
 
     /// Whether macOS lets tabby control Safari; nil until known.
     private(set) var automationAllowed: Bool? {
@@ -361,6 +386,8 @@ final class SafariBridge {
 
     /// The keys the extension's handler seals files with (see `Sealed`), from the store.
     var handlerKeys: () -> [String: String] = { [:] }
+    /// The tabs each profile used last before Safari quit (see `RecentTabs`), from the store.
+    var recentTabs: () -> [String: [String: Any]] = { [:] }
 
     /// Tells the running extension the settings it uses, and hands its handler tabby's keys: at
     /// launch, when a setting changes, and when the handler asks. Not while Safari isn't running
@@ -372,11 +399,19 @@ final class SafariBridge {
         info["thumbnails"] = Settings.thumbnails
         info["hideText"] = Settings.hideThumbnailText
         info["noThumbnails"] = Settings.sitesWithoutThumbnails
+        let recent = recentTabs()
+        if !recent.isEmpty { info["recent"] = recent }
         SFSafariApplication.dispatchMessage(
             withName: "hello", toExtensionWithIdentifier: Shared.extensionBundleID, userInfo: info
         ) { @Sendable error in
             if let error { log.error("dispatch hello failed: \(error.localizedDescription, privacy: .public)") }
         }
+    }
+
+    /// Every tab of Safari's front window, for the switcher's search; nil without Safari control.
+    func openTabs() async -> [OpenTab]? {
+        guard automationAllowed == true else { return nil }
+        return await events.openTabs()
     }
 
     /// Asks the extension to refresh the current tab's thumbnail.

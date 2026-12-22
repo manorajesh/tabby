@@ -122,7 +122,7 @@ import Testing
             #expect(message.hold == 4)
             #expect(message.symbol == "exclamationmark.triangle")
         }
-        #expect(CopyToast.Message.url.hold < 2 && CopyToast.Message.markdown.symbol == "link")
+        #expect(CopyToast.Message.url.hold < 2 && CopyToast.Message.markdown.symbol == "checkmark")
     }
 
     @Test func widthFollowsTheMessage() {

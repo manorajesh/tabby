@@ -5,7 +5,8 @@ import SwiftUI
 
 /// The switcher overlay: a borderless, non-activating panel hosting the SwiftUI switcher
 /// (`SwitcherView`). Built once and reused. With the Animate Switcher setting it scales and fades
-/// in and out (`scale(appearing:)`); otherwise it appears and goes instantly.
+/// in and out (`scale(appearing:)`), and what changes while it's up moves too; otherwise it all
+/// happens instantly.
 ///
 /// The panel itself stays AppKit: SwiftUI can't make a window that never activates or takes focus
 /// from Safari, and tabby isn't the active app, so pointer tracking needs an always-active
@@ -45,6 +46,13 @@ final class OverlayPanel: NSPanel {
         var iconSize: CGFloat { 13 * user }
         var placeholderSize: CGFloat { 24 * scale }
         var iconTitleGap: CGFloat { 6.5 * user }
+        /// The line under the cards (`SelectionCaption`).
+        var captionHeight: CGFloat { 18 * scale }
+        /// The search field above the cards, and the room between them.
+        var fieldHeight: CGFloat { 30 * scale }
+        var fieldGap: CGFloat { 9 * scale }
+        /// What's typed there.
+        var fieldFont: NSFont { .systemFont(ofSize: 15 * user) }
         /// A card's height besides its thumbnail.
         var cardChrome: CGFloat { cardPadding + titleGap + titleHeight + bottomPadding }
         /// The largest thumbnail a card shows, in points.
@@ -54,6 +62,9 @@ final class OverlayPanel: NSPanel {
         }
         /// Room around the glass for the drop shadow.
         static let shadowMargin: CGFloat = SwitcherShadow.margin
+        /// The panel's room around the switcher: for the shadow, and below it for the line that comes
+        /// later (above too, as the switcher is centred in the panel).
+        var panelMargin: NSSize { NSSize(width: Self.shadowMargin, height: Self.shadowMargin + captionHeight) }
 
         func thumbHeight(cardWidth: CGFloat) -> CGFloat { ((cardWidth - 2 * cardPadding) / thumbAspect).rounded() }
         func cardHeight(cardWidth: CGFloat) -> CGFloat { cardChrome + thumbHeight(cardWidth: cardWidth) }
@@ -67,7 +78,7 @@ final class OverlayPanel: NSPanel {
                 let columns = Int((Double(count) / Double(rows)).rounded(.up))
                 guard (rows - 1) * columns < count else { continue }   // no empty rows
                 let byWidth = (space.width - 2 * outerPadding) / CGFloat(columns)
-                let byHeight = ((space.height - 2 * outerPadding) / CGFloat(rows) - cardChrome) * thumbAspect + 2 * cardPadding
+                let byHeight = ((space.height - 2 * outerPadding - captionHeight) / CGFloat(rows) - cardChrome) * thumbAspect + 2 * cardPadding
                 let width = min(maxCardWidth, byWidth, byHeight).rounded(.down)
                 if width >= 0.8 * maxCardWidth { best = (rows, columns, width); break }
                 if width > best.cardWidth + 0.5 { best = (rows, columns, width) }
@@ -80,6 +91,14 @@ final class OverlayPanel: NSPanel {
     var onClick: ((Int) -> Void)?
     /// The pointer moved onto card `index`.
     var onHover: ((Int) -> Void)?
+    /// A search (see `startTyping`): its text changed, a key other than text was pressed, or the
+    /// user has turned to something else.
+    var onType: ((String) -> Void)?
+    var onSearchKey: ((KeyTap.Action) -> Void)?
+    var onLeave: (() -> Void)?
+    private var field: SearchField?
+    /// How many cards there were before the search.
+    private var cardsBeforeSearch = 0
 
     private let model = SwitcherModel()
     private let host: NSHostingView<SwitcherView>
@@ -130,9 +149,15 @@ final class OverlayPanel: NSPanel {
             self.onHover?(i)
         }
         pointer.onClick = { [weak self] point in
-            guard let self, let i = self.card(at: point) else { return }
-            self.onClick?(i)
+            guard let self else { return }
+            if let i = self.card(at: point) {
+                self.onClick?(i)
+            } else if self.field != nil,
+                      !self.model.layout.contains(point, in: self.pointer.bounds.size, caption: self.model.showsCaption) {
+                self.onLeave?()   // the page showing around the switcher
+            }
         }
+        model.onPress = { [weak self] in self?.onClick?($0) }
     }
 
     override var canBecomeKey: Bool { false }
@@ -144,10 +169,7 @@ final class OverlayPanel: NSPanel {
     @objc(_hasActiveAppearance) func glassHasActiveAppearance() -> Bool { !Glass.simulateFallback }
 
     /// The card under `point` (in the pointer view, which is flipped and covers the window).
-    private func card(at point: NSPoint) -> Int? {
-        let m = Metrics.shadowMargin
-        return model.layout.cardFrames.firstIndex { $0.offsetBy(dx: m, dy: m).contains(point) }
-    }
+    private func card(at point: NSPoint) -> Int? { model.layout.card(at: point, in: pointer.bounds.size) }
 
     /// Where the pointer is: for a background app, `NSScreen.main` needn't be Safari's display.
     static var fallbackScreen: NSScreen? {
@@ -161,31 +183,29 @@ final class OverlayPanel: NSPanel {
         let count = min(tabs.count, Metrics.maxCards)
         guard count > 0 else { return }
         let m = Metrics.current
-
-        let screen = NSScreen.screens.first { $0.frame.intersects(windowFrame) && $0.frame.contains(NSPoint(x: windowFrame.midX, y: windowFrame.midY)) }
-            ?? NSScreen.screens.max { $0.frame.intersection(windowFrame).width * $0.frame.intersection(windowFrame).height
-                < $1.frame.intersection(windowFrame).width * $1.frame.intersection(windowFrame).height }
-            ?? Self.fallbackScreen
-        let bounds = screen?.visibleFrame ?? windowFrame
-        // Fit inside the Safari window (and its screen), leaving a margin.
-        let space = NSSize(width: min(windowFrame.width, bounds.width) - 48,
-                           height: min(windowFrame.height, bounds.height) - 48)
+        let (bounds, space) = Self.room(over: windowFrame)
         let layout = SwitcherLayout(metrics: m, count: count, grid: m.grid(count: count, in: space))
-        let size = layout.size
 
-        var origin = NSPoint(x: windowFrame.midX - size.width / 2, y: windowFrame.midY - size.height / 2)
-        origin.x = min(max(origin.x, bounds.minX + 8), bounds.maxX - size.width - 8)
-        origin.y = min(max(origin.y, bounds.minY + 8), bounds.maxY - size.height - 8)
-        let margin = Metrics.shadowMargin
-
-        model.layout = layout
-        model.cards = (0..<count).map { i in
-            SwitcherCard(tab: tabs[i], thumbnail: store?.thumbnail(profile: profile, tabID: tabs[i].id),
-                         favicon: store?.favicons.image(for: tabs[i]) ?? sampleIcon(at: i, preview: store == nil))
+        // A closed tab's card leaves and the others close the gap.
+        let closes = isShown && animates
+        let frame = panelFrame(for: layout.size, over: windowFrame, in: bounds, growing: closes)
+        if closes {
+            setFrame(frame, display: false)
+            contentView?.layoutSubtreeIfNeeded()
         }
-        model.lightness = lightness(of: store?.thumbnail(profile: profile, tabID: tabs[0].id))
-        model.selected = max(0, min(selected, count - 1))
+
+        change(closes ? .spring(duration: 0.22, bounce: 0) : nil, then: closes ? fitPanel() : nil) {
+            model.layout = layout
+            model.cards = (0..<count).map { i in
+                SwitcherCard(tab: tabs[i], thumbnail: store?.thumbnail(profile: profile, tabID: tabs[i].id),
+                             favicon: store?.favicons.image(for: tabs[i]) ?? sampleIcon(at: i, preview: store == nil))
+            }
+            follow(page: model.cards[0].thumbnail)
+            model.selected = max(0, min(selected, count - 1))
+        }
+        showCaptionLater()
         if !isPreview, !isShown || isAnimating { announceSelection() }
+        guard !closes else { return }
 
         // Shown again while animating away: it comes back from where it is.
         let appearing = !isShown || isAnimating
@@ -194,12 +214,12 @@ final class OverlayPanel: NSPanel {
         isAnimating = false
         if !isShown && !returning {
             animates = shouldAnimate
+            model.animates = animates
             // The cards come into focus as the switcher appears, as in materialize.
-            model.contentBlur = animates ? Self.contentBlur : 0
+            change { model.contentBlur = animates ? Self.contentBlur : 0 }
         }
 
-        setFrame(NSRect(x: origin.x - margin, y: origin.y - margin,
-                        width: size.width + 2 * margin, height: size.height + 2 * margin), display: false)
+        setFrame(frame, display: false)
         // Render before the panel appears, so its first frame is already the new switcher.
         contentView?.layoutSubtreeIfNeeded()
         host.displayIfNeeded()
@@ -207,6 +227,127 @@ final class OverlayPanel: NSPanel {
         isShown = true
         ignoresMouseEvents = isPreview
         if appearing && animates { scale(appearing: true) }
+    }
+
+    /// The screen a Safari window is on, and the room for a switcher over it: inside the window (and
+    /// its screen), leaving a margin.
+    private static func room(over windowFrame: NSRect) -> (bounds: NSRect, space: NSSize) {
+        let screen = NSScreen.screens.first { $0.frame.intersects(windowFrame) && $0.frame.contains(NSPoint(x: windowFrame.midX, y: windowFrame.midY)) }
+            ?? NSScreen.screens.max { $0.frame.intersection(windowFrame).width * $0.frame.intersection(windowFrame).height
+                < $1.frame.intersection(windowFrame).width * $1.frame.intersection(windowFrame).height }
+            ?? Self.fallbackScreen
+        let bounds = screen?.visibleFrame ?? windowFrame
+        return (bounds, NSSize(width: min(windowFrame.width, bounds.width) - 48,
+                               height: min(windowFrame.height, bounds.height) - 48))
+    }
+
+    /// The panel for a switcher of `size` in the middle of a Safari window. The switcher is centred
+    /// in its panel; changing size, the panel is big enough for it before and after, so only the
+    /// switcher itself is seen to change.
+    private func panelFrame(for size: CGSize, over windowFrame: NSRect, in bounds: NSRect, growing: Bool) -> NSRect {
+        var origin = NSPoint(x: windowFrame.midX - size.width / 2, y: windowFrame.midY - size.height / 2)
+        origin.x = min(max(origin.x, bounds.minX + 8), bounds.maxX - size.width - 8)
+        let margin = Metrics.current.panelMargin
+        let caption = margin.height - margin.width
+        origin.y = min(max(origin.y, bounds.minY + 8 + caption), bounds.maxY - size.height - 8)
+        let frame = NSRect(origin: origin, size: size).insetBy(dx: -margin.width, dy: -margin.height)
+        guard growing else { return frame }
+        return frame.insetBy(dx: min(0, (frame.width - self.frame.width) / 2),
+                             dy: min(0, (frame.height - self.frame.height) / 2))
+    }
+
+    // MARK: The line under the cards
+
+    /// How long the user stays on a tab before its full title comes: longer than any quick switch.
+    private static let captionDelay: TimeInterval = 0.6
+    private var captionTimer: Timer?
+
+    /// Brings the line under the cards once the selection has rested for a moment. Then it stays, and
+    /// follows the selection.
+    private func showCaptionLater() {
+        captionTimer?.invalidate()
+        captionTimer = nil
+        guard !isPreview, !model.showsCaption else { return }
+        captionTimer = .scheduledTimer(withTimeInterval: Self.captionDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isShown else { return }
+                self.change(self.animates ? .spring(duration: 0.35, bounce: 0) : nil) { self.model.showsCaption = true }
+            }
+        }
+    }
+
+    // MARK: Searching
+
+    /// Takes the keyboard for a search. The switcher stays as it is until the first `showMatches`.
+    func startTyping() {
+        guard isShown, field == nil else { return }
+        cardsBeforeSearch = model.cards.count
+        model.isTyping = true
+        let field = SearchField(level: level, behavior: collectionBehavior)
+        self.field = field
+        field.onType = { [weak self] in self?.onType?($0) }
+        field.onKey = { [weak self] in self?.onSearchKey?($0) }
+        field.onLeave = { [weak self] in self?.onLeave?() }
+        field.begin()
+    }
+
+    /// Shows the search field and the `matches` of `total` tabs, as many as there's room for; returns
+    /// how many that is. The switcher keeps one size while the user types, whatever matches.
+    func showMatches(_ matches: [TabInfo], of total: Int, profile: String, selected: Int, over windowFrame: NSRect,
+                     store: TabStore) -> Int {
+        guard isShown, let field else { return 0 }
+        let (bounds, space) = Self.room(over: windowFrame)
+        var layout = SwitcherLayout.search(metrics: .current, total: total, before: cardsBeforeSearch, in: space)
+        layout.count = min(matches.count, layout.count)
+        let cards = matches.prefix(layout.count).map {
+            SwitcherCard(tab: $0, thumbnail: store.thumbnail(profile: profile, tabID: $0.id), favicon: store.favicons.image(for: $0))
+        }
+        let resizes = layout.size != model.layout.size
+        if resizes {
+            setFrame(panelFrame(for: layout.size, over: windowFrame, in: bounds, growing: animates), display: false)
+            contentView?.layoutSubtreeIfNeeded()
+        }
+        // Matches come and go at once: typing is quicker than any animation.
+        let moves = resizes && animates
+        change(moves ? .spring(duration: 0.22, bounce: 0) : nil, then: moves ? fitPanel() : nil) {
+            if model.layout != layout { model.layout = layout }
+            if model.cards != cards { model.cards = cards }
+            model.selected = max(0, min(selected, cards.count - 1))
+            model.query = field.text
+            model.unseen = matches.count - cards.count
+        }
+        let text = layout.fieldTextFrame
+        let left = frame.midX - layout.size.width / 2 + text.minX, top = frame.midY + layout.size.height / 2 - text.minY
+        field.place(over: NSRect(x: left, y: top - text.height, width: text.width, height: text.height),
+                    font: layout.metrics.fieldFont, ink: model.darkText ? .black : .white)
+        return cards.count
+    }
+
+    /// Changes the model with `animation`; without one, nothing moves, not even what has a
+    /// transition of its own. `then` runs once everything has come to rest.
+    private func change(_ animation: Animation? = nil, then: (() -> Void)? = nil, _ body: () -> Void) {
+        var transaction = Transaction(animation: animation)
+        transaction.disablesAnimations = animation == nil
+        if let then { transaction.addAnimationCompletion(criteria: .removed, then) }
+        withTransaction(transaction, body)
+    }
+
+    /// For when the switcher has finished changing size: makes a panel that was big enough for it
+    /// before and after fit it again, or the rest would take Safari's clicks. Not if the switcher
+    /// has changed again, or gone, by then.
+    private func fitPanel() -> () -> Void {
+        generation += 1
+        let current = generation
+        return { [weak self] in
+            guard let self, self.isShown, self.generation == current else { return }
+            let size = self.model.layout.size, margin = self.model.layout.metrics.panelMargin
+            // By whole points on either side, so the switcher in its centre stays where it is.
+            let dx = ((self.frame.width - size.width) / 2 - margin.width).rounded(.down)
+            let dy = ((self.frame.height - size.height) / 2 - margin.height).rounded(.down)
+            guard dx > 0 || dy > 0 else { return }
+            self.setFrame(self.frame.insetBy(dx: max(0, dx), dy: max(0, dy)), display: false)
+            self.contentView?.layoutSubtreeIfNeeded()
+        }
     }
 
     /// How blurred the cards start and end, in points, as in SwiftUI's materialize.
@@ -289,8 +430,9 @@ final class OverlayPanel: NSPanel {
         return found
     }
 
-    private let examples = [("Start Page", "safari"), ("Maps", "map"), ("News", "newspaper"),
-                            ("Photos", "photo"), ("Music", "music.note")]
+    private let examples = [("Start Page", "safari", ""), ("Maps", "map", "https://maps.example.com"),
+                            ("News", "newspaper", "https://news.example.com"), ("Photos", "photo", "https://photos.example.com"),
+                            ("Music", "music.note", "https://music.example.com")]
 
     private func sampleIcon(at index: Int, preview: Bool) -> NSImage? {
         guard preview else { return nil }
@@ -301,23 +443,34 @@ final class OverlayPanel: NSPanel {
         isPreview = true
         level = .floating
         let tabs = (0..<Settings.historySize).map { i in
-            TabInfo(id: i, title: examples[i % examples.count].0, url: "", index: i)
+            TabInfo(id: i, title: examples[i % examples.count].0, url: examples[i % examples.count].2, index: i)
         }
         show(tabs: tabs, profile: "", selected: 1, over: frame, store: nil)
     }
 
-    func refresh(tabs: [TabInfo], profile: String, store: TabStore) {
+    /// Brings the cards up to date. A picture that has just arrived fades in; `muting`, the
+    /// speaker's slash is drawn.
+    func refresh(tabs: [TabInfo], profile: String, store: TabStore, muting: Bool = false) {
         guard isShown else { return }
-        for i in 0..<min(model.cards.count, tabs.count) {
-            let card = SwitcherCard(tab: tabs[i], thumbnail: store.thumbnail(profile: profile, tabID: tabs[i].id),
+        var cards = model.cards
+        for i in 0..<min(cards.count, tabs.count) {
+            cards[i] = SwitcherCard(tab: tabs[i], thumbnail: store.thumbnail(profile: profile, tabID: tabs[i].id),
                                     favicon: store.favicons.image(for: tabs[i]))
-            if card != model.cards[i] { model.cards[i] = card }
+        }
+        guard cards != model.cards else { return }
+        let newPicture = zip(cards, model.cards).contains { $0.thumbnail !== $1.thumbnail }
+        let animation: Animation? = muting ? .snappy(duration: 0.25) : newPicture ? .easeOut(duration: 0.18) : nil
+        change(animates ? animation : nil) {
+            model.cards = cards
+            if newPicture { follow(page: cards.first?.thumbnail) }
         }
     }
 
-    /// The current tab's thumbnail is the page behind the overlay: 0 dark, 1 light.
-    private func lightness(of page: Thumbnail?) -> CGFloat {
-        page?.lightness ?? (effectiveAppearance.isDark ? 0 : 1)
+    /// The current tab's thumbnail is the page behind the overlay: 0 dark, 1 light. Without one the
+    /// page could be either, and only white text on the darker panel reads on both.
+    private func follow(page: Thumbnail?) {
+        model.lightness = page?.lightness ?? 0
+        model.darkText = Glass.wantsDarkText(over: model.lightness, now: isShown ? model.darkText : nil)
     }
 
     /// The card in the row above `index` (or below it) nearest it across; nil with one row.
@@ -338,12 +491,14 @@ final class OverlayPanel: NSPanel {
         let index = max(0, min(index, model.cards.count - 1))
         if index != model.selected {
             model.selected = index
+            showCaptionLater()
             announceSelection()
         }
     }
 
     /// VoiceOver reads the selected tab, and where it is in the list, as the selection moves.
     func announceSelection(after prefix: String? = nil) {
+        if field != nil, model.cards.isEmpty { return announce(SwitcherView.noMatches) }
         guard model.cards.indices.contains(model.selected) else { return }
         let card = "\(model.cards[model.selected].spoken), \(model.selected + 1) of \(model.cards.count)"
         announce(prefix.map { "\($0), \(card)" } ?? card)
@@ -358,6 +513,12 @@ final class OverlayPanel: NSPanel {
     func hide() {
         guard isShown else { return }
         isShown = false
+        captionTimer?.invalidate()
+        captionTimer = nil
+        // Safari has the keyboard back while the switcher goes; from here on it draws the text itself.
+        field?.end()
+        field = nil
+        model.isTyping = false
         guard animates else { finishHiding(); return }
         isAnimating = true
         // Clicks go to Safari while the switcher dissolves.
@@ -378,9 +539,14 @@ final class OverlayPanel: NSPanel {
                 for key in animated.animationKeys() ?? [] where key.hasPrefix("scale.") { animated.removeAnimation(forKey: key) }
             }
         }
-        model.contentBlur = 0
-        // Don't keep thumbnails alive after the store has dropped them.
-        model.cards = []
+        change {
+            model.contentBlur = 0
+            model.showsCaption = false
+            // Don't keep thumbnails alive after the store has dropped them.
+            model.cards = []
+            model.layout.fieldHeight = 0
+            model.query = ""
+        }
     }
 }
 
@@ -391,6 +557,8 @@ struct SwitcherLayout: Equatable {
     var metrics = OverlayPanel.Metrics.current
     var rows = 0, columns = 0, count = 0
     var cardWidth: CGFloat = 0
+    /// The search field's room above the cards; none outside a search.
+    var fieldHeight: CGFloat = 0
 
     init() {}
 
@@ -400,11 +568,55 @@ struct SwitcherLayout: Equatable {
         (rows, columns, cardWidth) = grid
     }
 
+    /// A search's switcher, as wide as the one `before` it (or as five cards), with one row more if
+    /// there are tabs for it and it fits: nearly always the cards stay as big as they were. `count`
+    /// is how many cards it has room for.
+    static func search(metrics m: OverlayPanel.Metrics, total: Int, before: Int, in space: NSSize) -> SwitcherLayout {
+        let field = m.fieldHeight + m.fieldGap
+        let total = min(total, OverlayPanel.Metrics.maxCards)
+        let grid = m.grid(count: min(max(before, 5), total), in: NSSize(width: space.width, height: space.height - field))
+        var layout = SwitcherLayout(metrics: m, count: total, grid: grid)
+        layout.fieldHeight = field
+        if total > grid.rows * grid.columns {
+            layout.rows += 1
+            if layout.size.height > space.height { layout.rows -= 1 }
+        }
+        layout.count = min(total, layout.rows * layout.columns)
+        return layout
+    }
+
+    var isSearch: Bool { fieldHeight > 0 }
+    /// The search field in the glass panel, lined up with the thumbnails.
+    var fieldFrame: CGRect {
+        let inset = metrics.outerPadding + metrics.cardPadding - metrics.highlightInset
+        return CGRect(x: inset, y: inset, width: size.width - 2 * inset, height: metrics.fieldHeight)
+    }
+    /// What's typed in it, between its magnifying glass and the count of tabs that don't fit.
+    var fieldTextFrame: CGRect {
+        let leading = 32 * metrics.user, trailing = 76 * metrics.user
+        return CGRect(x: fieldFrame.minX + leading, y: fieldFrame.minY,
+                      width: fieldFrame.width - leading - trailing, height: fieldFrame.height)
+    }
+
     var thumbHeight: CGFloat { metrics.thumbHeight(cardWidth: cardWidth) }
     var cardHeight: CGFloat { metrics.cardHeight(cardWidth: cardWidth) }
+    /// Without the line that comes under the cards later, for which the glass grows downwards.
     var size: CGSize {
         CGSize(width: 2 * metrics.outerPadding + CGFloat(columns) * cardWidth,
-               height: 2 * metrics.outerPadding + CGFloat(rows) * cardHeight)
+               height: 2 * metrics.outerPadding + fieldHeight + CGFloat(rows) * cardHeight)
+    }
+
+    /// The card under `point` in a panel of size `panel`, with the switcher in its centre. While a
+    /// closed card's gap closes, the cards count as already in place.
+    func card(at point: CGPoint, in panel: CGSize) -> Int? {
+        let dx = (panel.width - size.width) / 2, dy = (panel.height - size.height) / 2
+        return cardFrames.firstIndex { $0.offsetBy(dx: dx, dy: dy).contains(point) }
+    }
+
+    /// Whether `point` is on the glass, in a panel of size `panel`, with the line under the cards or not.
+    func contains(_ point: CGPoint, in panel: CGSize, caption: Bool) -> Bool {
+        CGRect(x: (panel.width - size.width) / 2, y: (panel.height - size.height) / 2, width: size.width,
+               height: size.height + (caption ? metrics.captionHeight : 0)).contains(point)
     }
 
     /// The cards' indices, row by row.
@@ -413,20 +625,25 @@ struct SwitcherLayout: Equatable {
         return stride(from: 0, to: count, by: columns).map { $0..<min($0 + columns, count) }
     }
 
-    /// Each card's frame in the glass panel (top-left origin). A short last row is centred.
+    /// Each card's frame in the glass panel (top-left origin). A short last row is centred,
+    /// but not in a search, where the cards would move sideways with every letter.
     var cardFrames: [CGRect] {
         (0..<count).map { i in
             let row = i / columns, column = i % columns
             let inRow = min(columns, count - row * columns)
-            let rowInset = CGFloat(columns - inRow) * cardWidth / 2
+            let rowInset = isSearch ? 0 : CGFloat(columns - inRow) * cardWidth / 2
             return CGRect(x: metrics.outerPadding + rowInset + CGFloat(column) * cardWidth,
-                          y: metrics.outerPadding + CGFloat(row) * cardHeight, width: cardWidth, height: cardHeight)
+                          y: metrics.outerPadding + fieldHeight + CGFloat(row) * cardHeight, width: cardWidth, height: cardHeight)
         }
     }
 }
 
-struct SwitcherCard: Equatable {
+struct SwitcherCard: Equatable, Identifiable {
+    /// The tab's.
+    let id: Int
     var title: String
+    /// The page's site; nil without one, and when the title is the page's address already.
+    var site: String?
     var thumbnail: Thumbnail?
     var favicon: NSImage?
     var audible = false
@@ -434,7 +651,10 @@ struct SwitcherCard: Equatable {
 
     init(tab: TabInfo, thumbnail: Thumbnail?, favicon: NSImage?) {
         let label = tab.title.isEmpty ? (URL(string: tab.url)?.host() ?? tab.url) : tab.title
+        id = tab.id
         title = label.isEmpty || label == "about:blank" ? "New Tab" : label
+        site = Settings.site(of: tab.url)
+        if let site, Settings.site(of: title.contains("://") ? title : "https://" + title) == site { self.site = nil }
         self.thumbnail = thumbnail
         self.favicon = favicon
         audible = tab.audible ?? false
@@ -444,9 +664,14 @@ struct SwitcherCard: Equatable {
     /// What VoiceOver reads for the card.
     var spoken: String { title + (muted ? ", muted" : audible ? ", playing audio" : "") }
 
+    /// The card's name for assistive apps, which can press it.
+    func accessibilityLabel(selected: Bool) -> String {
+        spoken + (site.map { ", \($0)" } ?? "") + (selected ? ", selected" : "")
+    }
+
     static func == (a: Self, b: Self) -> Bool {
-        a.title == b.title && a.thumbnail === b.thumbnail && a.favicon === b.favicon && a.audible == b.audible
-            && a.muted == b.muted
+        a.id == b.id && a.title == b.title && a.site == b.site && a.thumbnail === b.thumbnail
+            && a.favicon === b.favicon && a.audible == b.audible && a.muted == b.muted
     }
 }
 
@@ -456,50 +681,181 @@ struct SwitcherCard: Equatable {
     var selected = 0
     /// The page behind the switcher: 0 dark, 1 light.
     var lightness: CGFloat = 0
+    /// Black text rather than white, as the panel is over a light page.
+    var darkText = false
+    /// Whether the line under the cards has come.
+    var showsCaption = false
+    /// Whether this showing of the switcher animates.
+    var animates = false
     /// Softens the cards while Scale & Fade brings them in or takes them away.
     var contentBlur: CGFloat = 0
+    /// What's typed in a search. The field itself shows it; the switcher draws only the empty
+    /// field's hint and, once the search has ended, the text it goes away with.
+    var query = ""
+    var isTyping = false
+    /// How many matches there's no room for.
+    var unseen = 0
+    /// VoiceOver or another assistive app pressed card `index`.
+    @ObservationIgnored var onPress: ((Int) -> Void)?
 }
 
 // MARK: - Views
 
 struct SwitcherView: View {
     let model: SwitcherModel
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let layout = model.layout
-        let m = layout.metrics
-        let t = model.lightness
+        let m = model.layout.metrics
         let shape = RoundedRectangle(cornerRadius: m.outerRadius, style: .continuous)
-        cards
+        let strong = contrast == .increased
+        let caption = model.showsCaption ? m.captionHeight : 0
+        cards(ink: model.darkText ? .black : .white, strong: strong)
+            // A closed card fades where it was; the panel may be smaller there already.
+            .clipShape(shape)
             // One blur over all the cards, not one per piece of each card.
             .compositingGroup()
             .blur(radius: model.contentBlur)
             .background {
-                SwitcherGlass(radius: m.outerRadius, tint: Glass.mix(0.5, 0.16, t)).clipShape(shape)
+                Group {
+                    if strong || reduceTransparency {
+                        Glass.solid(darkText: model.darkText)
+                    } else {
+                        SwitcherGlass(radius: m.outerRadius, tint: Glass.tint(model.lightness))
+                    }
+                }
+                .clipShape(shape)
+            }
+            .overlay {
+                if strong { shape.strokeBorder(model.darkText ? .black : .white, lineWidth: 1) }
             }
             .padding(OverlayPanel.Metrics.shadowMargin)
-            .background { SwitcherShadow(radius: m.outerRadius) }
+            .background { SwitcherShadow(radius: m.outerRadius).accessibilityHidden(true) }
+            // The glass grows downwards for the caption: the cards stay in the centre, where they are.
+            .padding(.bottom, -caption)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var cards: some View {
+    /// The cards, each placed by the layout and known by its tab, so that one can leave and the
+    /// others move to where they go, to another row as well.
+    private func cards(ink: Color, strong: Bool) -> some View {
         let layout = model.layout
-        let m = layout.metrics
-        let t = model.lightness
-        return VStack(spacing: 0) {
-            ForEach(layout.rowRanges, id: \.lowerBound) { row in
-                HStack(spacing: 0) {
-                    ForEach(row, id: \.self) { i in
-                        if i < model.cards.count {
-                            CardView(card: model.cards[i], layout: layout, isSelected: i == model.selected,
-                                     highlight: Glass.mix(0.28, 0.63, t))
-                        }
-                    }
-                }
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(zip(model.cards, layout.cardFrames).enumerated()), id: \.element.0.id) { i, placed in
+                let (card, frame) = placed
+                CardView(card: card, layout: layout, isSelected: i == model.selected,
+                         highlight: Glass.mix(0.28, 0.63, model.lightness), ink: ink, strong: strong)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(card.accessibilityLabel(selected: i == model.selected))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { model.onPress?(i) }
+                    // A card moves as one piece, the highlight it has just got included.
+                    .geometryGroup()
+                    .offset(x: frame.minX, y: frame.minY)
+                    // A closed card shrinks about its own centre, wherever its offset puts it.
+                    .transition(.scale(scale: 0.92, anchor: UnitPoint(x: frame.midX / frame.width, y: frame.midY / frame.height))
+                        .combined(with: .opacity).animation(.easeOut(duration: 0.12)))
             }
         }
-        .padding(m.outerPadding)
-        .frame(width: layout.size.width, height: layout.size.height)
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+        .overlay(alignment: .top) {
+            if layout.isSearch { SearchHeader(model: model, ink: ink, strong: strong) }
+        }
+        .overlay {
+            if layout.isSearch, model.cards.isEmpty {
+                Text(Self.noMatches).font(.system(size: layout.metrics.fontSize)).foregroundStyle(ink)
+                    .padding(.top, layout.fieldHeight)
+            }
+        }
+        .padding(.bottom, model.showsCaption ? layout.metrics.captionHeight : 0)
+        .overlay(alignment: .top) {
+            if model.showsCaption, model.cards.indices.contains(model.selected) {
+                SelectionCaption(card: model.cards[model.selected], layout: layout, ink: ink, animates: model.animates)
+                    // It follows the glass's edge down, a little after it.
+                    .transition(.opacity.combined(with: .offset(y: -6 * layout.metrics.user))
+                        .animation(.easeOut(duration: 0.28).delay(0.08)))
+            }
+        }
+        // Symbols without a colour of their own follow the page too, not the system's appearance.
+        .environment(\.colorScheme, model.darkText ? .light : .dark)
+    }
+
+    static let noMatches = "No matching tabs"
+}
+
+/// The search field over the cards, but for the text being typed, which is a real text field's in a
+/// panel of its own (`SearchField`).
+struct SearchHeader: View {
+    let model: SwitcherModel
+    let ink: Color
+    let strong: Bool
+
+    var body: some View {
+        let layout = model.layout, m = layout.metrics, field = layout.fieldFrame, text = layout.fieldTextFrame
+        let shape = Capsule(style: .circular)
+        ZStack(alignment: .leading) {
+            shape.fill(ink.opacity(0.1))
+                .overlay { if strong { shape.strokeBorder(ink, lineWidth: 1) } }
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: m.fontSize, weight: .medium))
+                .foregroundStyle(ink)
+                .frame(width: text.minX - field.minX)
+            if model.query.isEmpty || !model.isTyping {
+                Text(model.query.isEmpty ? "Search open tabs" : model.query)
+                    .font(Font(m.fieldFont))
+                    .foregroundStyle(ink.opacity(model.query.isEmpty && !strong ? 0.8 : 1))
+                    .lineLimit(1)
+                    .padding(.leading, text.minX - field.minX + 2)   // as a text field insets its text
+            }
+            if model.unseen > 0 {
+                Text("+\(model.unseen) more")
+                    .font(.system(size: m.fontSize).monospacedDigit())
+                    .foregroundStyle(ink.opacity(strong ? 1 : 0.7))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 12 * m.user)
+            }
+        }
+        .frame(width: field.width, height: field.height)
+        .padding(.top, field.minY)
+        .transition(.opacity)
+        // The text field and the cards say it.
+        .accessibilityHidden(true)
+    }
+}
+
+/// The selected tab's full title and its site, under all the cards. It comes when the selection has
+/// rested a moment (`showCaptionLater`), and from then on fades from one tab's to the next.
+struct SelectionCaption: View {
+    let card: SwitcherCard
+    let layout: SwitcherLayout
+    let ink: Color
+    let animates: Bool
+
+    var body: some View {
+        let m = layout.metrics
+        let text = card.site.map { "\(card.title) · \($0)" } ?? card.title
+        ZStack {
+            Text(text)
+                .font(.system(size: m.fontSize))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .id(text)
+                // One title goes before the next one comes: over each other, neither can be read.
+                .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.07)),
+                                        removal: .opacity.animation(.easeOut(duration: 0.08))))
+        }
+        .animation(animates ? .default : nil, value: text)
+        .frame(width: layout.size.width - 2 * (m.outerPadding + m.cardPadding))
+        // Only the text fades: placed by its centre (no width), it stays in the middle of the panel
+        // while a closed card leaves.
+        .transaction { $0.animation = nil }
+        .frame(width: 0, height: m.captionHeight)
+        .geometryGroup()
+        .padding(.top, layout.size.height - m.outerPadding)
+        // The cards say all of it already.
+        .accessibilityHidden(true)
     }
 }
 
@@ -510,6 +866,10 @@ struct CardView: View, Equatable {
     let isSelected: Bool
     /// The highlight's white, over the panel's glass.
     let highlight: CGFloat
+    /// The text's colour, over the panel's glass.
+    let ink: Color
+    /// With Increase Contrast on.
+    let strong: Bool
 
     var body: some View {
         let m = layout.metrics
@@ -518,11 +878,20 @@ struct CardView: View, Equatable {
                 .frame(height: layout.thumbHeight)
                 .background {
                     // The highlight is just a white tint over the panel's frosted glass: no rim,
-                    // no refraction. It wraps the thumbnail only.
+                    // no refraction. It wraps the thumbnail only. On light glass white barely
+                    // shows, so there it has a dark outline.
                     if isSelected {
-                        RoundedRectangle(cornerRadius: m.highlightRadius, style: .continuous)
-                            .fill(Color.white.opacity(highlight))
+                        let shape = RoundedRectangle(cornerRadius: m.highlightRadius, style: .continuous)
+                        shape.fill(Color.white.opacity(highlight))
+                            .overlay {
+                                if strong {
+                                    shape.strokeBorder(ink, lineWidth: 3 * m.user)
+                                } else if ink == .black {
+                                    shape.strokeBorder(ink.opacity(0.5), lineWidth: 1.5 * m.user)
+                                }
+                            }
                             .padding(-m.highlightInset)
+                            .transition(.identity)
                     }
                 }
             HStack(spacing: m.iconTitleGap) {
@@ -532,18 +901,23 @@ struct CardView: View, Equatable {
                 // it at sizes other than 100%, and regular is the look people know.
                 Text(card.title)
                     .font(.system(size: m.fontSize))
-                    .foregroundStyle(Color(nsColor: .labelColor))
+                    .foregroundStyle(ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
+                    .shadow(color: .black.opacity(ink == .black ? 0 : 0.3), radius: 1.5, y: 0.5)
+                    // As the card changes size, the text is cut once, not letter by letter.
+                    .transaction { $0.animation = nil }
                     .padding(.horizontal, 2)   // as an AppKit label insets its text
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .geometryGroup()
                 // Playing sound, or muted: a speaker at the end of the title, as in Safari's tab bar.
                 if card.muted || card.audible {
                     Image(systemName: card.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.system(size: m.iconSize * 0.85))
-                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                        .accessibilityLabel(card.muted ? "Muted" : "Playing audio")
+                        .foregroundStyle(ink.opacity(strong ? 1 : 0.7))
+                        .contentTransition(.symbolEffect(.replace.magic(fallback: .replace), options: .speed(2)))
+                        // As wide either way, so the title stays as it is.
+                        .frame(width: m.iconSize * 1.2, alignment: .leading)
                 }
             }
             .padding(.leading, 2)
@@ -567,7 +941,7 @@ struct CardView: View, Equatable {
             }
         }
         .clipShape(shape)
-        .overlay { shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5) }
+        .overlay { shape.strokeBorder(strong ? ink.opacity(0.5) : .white.opacity(0.12), lineWidth: strong ? 1 : 0.5) }
     }
 
     private static let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: nil) ?? NSImage()
@@ -626,7 +1000,14 @@ struct ThumbnailView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        view.layer?.contents = thumbnail.surface
+        guard let layer = view.layer, layer.contents as AnyObject? !== thumbnail.surface else { return }
+        // A newer picture fades in over the last one.
+        if layer.contents != nil, context.transaction.animation != nil {
+            let fade = CATransition()
+            fade.duration = 0.18
+            layer.add(fade, forKey: kCATransition)
+        }
+        layer.contents = thumbnail.surface
     }
 }
 
@@ -637,6 +1018,8 @@ struct SwitcherGlass: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSGlassEffectView {
         let view = NSGlassEffectView()
+        // The same glass in light and dark mode: the tint and the text on it go by the page.
+        view.appearance = NSAppearance(named: .darkAqua)
         Glass.useSwitcherMaterial(view, subdued: true)
         return view
     }
@@ -734,6 +1117,33 @@ enum Glass {
     static let simulateFallback = UserDefaults.standard.bool(forKey: "simulateGlassFallback")
     static let isFallback = simulateFallback || !missingPrivateAPIs.isEmpty
 
+    /// The black over the panel's glass, for a page of lightness `t`.
+    static func tint(_ t: CGFloat) -> CGFloat { mix(0.5, 0.16, t) }
+
+    /// The panel's grey over a page of lightness `t`: the calibrated ones at either end, and what
+    /// the glass and its tint make of the pages in between.
+    static func panel(_ t: CGFloat) -> CGFloat {
+        mix(46.0 / 255 / (1 - tint(0)), 169.0 / 255 / (1 - tint(1)), t) * (1 - tint(t))
+    }
+
+    /// The panel with Reduce Transparency or Increase Contrast on, as light or dark as its glass was.
+    static func solid(darkText: Bool) -> Color { Color(white: darkText ? 0.93 : 0.16) }
+
+    /// WCAG's contrast between two greys, 1 to 21.
+    static func contrast(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+        func luminance(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return (max(luminance(a), luminance(b)) + 0.05) / (min(luminance(a), luminance(b)) + 0.05)
+    }
+
+    /// Whether black reads better than white on the panel. (Black itself: half-way, anything softer
+    /// falls below 4.5:1.) While the switcher is up, the text keeps the colour it has `now` until
+    /// the other is clearly better, or it would flicker over a page that changes.
+    static func wantsDarkText(over t: CGFloat, now: Bool?) -> Bool {
+        let black = contrast(panel(t), 0), white = contrast(panel(t), 1)
+        guard let now else { return black > white }
+        return now ? black * 1.25 > white : black > white * 1.25
+    }
+
     static func mix(_ dark: CGFloat, _ light: CGFloat, _ t: CGFloat) -> CGFloat { dark + (light - dark) * t }
 
     /// 0 for dark pages, 1 for light ones, from the middle of the page (where the overlay sits).
@@ -780,5 +1190,11 @@ final class PointerView: NSView {
     // Control is held while the overlay is up, so a click may arrive as a secondary click.
     override func rightMouseDown(with event: NSEvent) { onClick?(point(event)) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// The cards are in the view below: VoiceOver finds the one under the pointer all the same.
+    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        nonisolated(unsafe) var card: Any?
+        MainActor.assumeIsolated { card = superview?.subviews.first?.accessibilityHitTest(point) }
+        return card
+    }
 }
 

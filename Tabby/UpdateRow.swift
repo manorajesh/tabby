@@ -79,9 +79,8 @@ final class UpdateRow: PressableMenuRow {
         NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold).applying(.init(paletteColors: [mark, circle])))
     }
-    private static let mark = NSColor.white.withAlphaComponent(0.92)
-    private static let upToDate = badge("checkmark.circle.fill", mark: mark, circle: StatusColor.good)
-    private static let failed = badge("exclamationmark.circle.fill", mark: mark, circle: StatusColor.bad)
+    private static let upToDate = badge("checkmark.circle.fill", mark: StatusColor.mark, circle: StatusColor.good)
+    private static let failed = badge("exclamationmark.circle.fill", mark: StatusColor.mark, circle: StatusColor.bad)
     private static let available = badge("arrow.down.circle.fill", mark: .white, circle: .controlAccentColor)
     private static let selected = (
         upToDate: badge("checkmark.circle.fill", mark: .selectedContentBackgroundColor, circle: .selectedMenuItemTextColor),
@@ -175,7 +174,7 @@ enum BugReport {
         - macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) on \(model)
         - Safari \(safari)
         - Safari extension: \(extensionOn ? "on" : "off") · Safari control: \(control) · Profile shortcuts: \(shortcuts)
-        - Recent tabs: \(Settings.historySize) · Switcher size: \(Int((Settings.overlayScale * 100).rounded()))% · Animated: \(Settings.animateSwitcher ? "yes" : "no") · Glass: \(Glass.isFallback ? "fallback" : "native")
+        - Recent tabs: \(Settings.historySize) · Switcher size: \(Int((Settings.overlayScale * 100).rounded()))% · Animated: \(Settings.animateSwitcher ? "yes" : "no") · Glass: \(Glass.isFallback ? "fallback" : "native") · Copy link: \(Settings.copyLinkShortcut ? "on" : "off") · Clean links: \(Settings.cleanCopiedLinks ? "on" : "off")
         """
         var components = URLComponents(url: AppInfo.repoURL.appending(path: "issues/new"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "labels", value: "bug"), URLQueryItem(name: "body", value: body)]

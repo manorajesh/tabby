@@ -27,17 +27,29 @@ final class CopyToast: NSPanel {
         /// How long it stays up, in seconds.
         let hold: TimeInterval
 
-        static let url = Message(text: "Copied current URL", symbol: "link", hold: 1.1)
-        static let markdown = Message(text: "Copied Markdown link", symbol: "link", hold: 1.1)
+        static let url = success("Copied current URL")
+        static let markdown = success("Copied Markdown link")
+        static let cleanURL = success("Copied clean URL")
+        static let cleanMarkdown = success("Copied clean Markdown link")
+        static let noAddress = failure("This page has no address to copy", hold: 1.1)
         static let profileFailure = failure("Can’t open window. Check tabby in Safari → Settings → Profiles.")
         /// Safari hasn't started tabby in this profile since it opened, and tabby can't use its menus.
         static func firstWindow(of profile: String) -> Message {
             failure("Open a \(profile) window from Safari’s File menu once.")
         }
 
+        /// `shortcut` ("⌃1", say) can't work: macOS doesn't let tabby control Safari.
+        static func needsSafariControl(for shortcut: String) -> Message {
+            failure("\(shortcut) needs Safari control: System Settings → Privacy & Security → Automation → tabby")
+        }
+
+        private static func success(_ text: String) -> Message {
+            Message(text: text, symbol: "checkmark", hold: 1.1)
+        }
+
         /// Something to read and act on stays up longer than something to notice.
-        private static func failure(_ text: String) -> Message {
-            Message(text: text, symbol: "exclamationmark.triangle", hold: 4)
+        private static func failure(_ text: String, hold: TimeInterval = 4) -> Message {
+            Message(text: text, symbol: "exclamationmark.triangle", hold: hold)
         }
     }
 
@@ -103,6 +115,7 @@ final class CopyToast: NSPanel {
             withTransaction(instant) {
                 model.message = message
                 model.width = width
+                model.count += 1
             }
         }
         // The panel fits the pill. While one is up, it only grows, and keeps its right edge.
@@ -162,6 +175,8 @@ private final class ToastModel {
     var shown = false
     var bumped = false
     var message = CopyToast.Message.url
+    /// How many messages there have been: each draws its own check mark.
+    var count = 0
     var width: CGFloat = 200
 }
 
@@ -170,22 +185,20 @@ private struct ToastView: View {
     let height: CGFloat
     let margin: CGFloat
 
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
         GlassEffectContainer {
             ZStack {
                 if model.shown {
-                    HStack(spacing: 7) {
-                        Image(systemName: model.message.symbol).font(.system(size: 13, weight: .semibold))
-                        Text(model.message.text).font(.system(size: 13, weight: .medium))
-                            .lineLimit(1).truncationMode(.middle)
+                    if contrast == .increased || reduceTransparency {
+                        pill.background(Glass.solid(darkText: false), in: .capsule(style: .circular))
+                            .overlay { if contrast == .increased { Capsule(style: .circular).strokeBorder(.white, lineWidth: 1) } }
+                    } else {
+                        pill.glassEffect(.regular.tint(.black.opacity(0.32)), in: .capsule)
+                            .glassEffectTransition(.materialize)
                     }
-                    .padding(.horizontal, 16)
-                    .foregroundStyle(.primary)
-                    // A bump grows only the glass, evenly on every side; the text stays centred
-                    // and still.
-                    .frame(width: model.width + (model.bumped ? 10 : 0), height: height + (model.bumped ? 4 : 0))
-                    .glassEffect(.regular.tint(.black.opacity(0.32)), in: .capsule)
-                    .glassEffectTransition(.materialize)
                 }
             }
             // The pill keeps its right edge under Safari's toolbar buttons, whatever its width.
@@ -194,5 +207,33 @@ private struct ToastView: View {
         }
         // Always dark glass with white text, whatever the page.
         .environment(\.colorScheme, .dark)
+    }
+
+    private var pill: some View {
+        HStack(spacing: 7) {
+            ToastSymbol(name: model.message.symbol).id(model.count).font(.system(size: 13, weight: .semibold))
+            Text(model.message.text).font(.system(size: 13, weight: .medium))
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.horizontal, 16)
+        .foregroundStyle(contrast == .increased ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+        // A bump grows only the glass, evenly on every side; the text stays centred
+        // and still.
+        .frame(width: model.width + (model.bumped ? 10 : 0), height: height + (model.bumped ? 4 : 0))
+    }
+}
+
+/// The message's symbol. A check mark draws itself; a warning is there from the start.
+private struct ToastSymbol: View {
+    let name: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drawn = false
+
+    var body: some View {
+        let waits = name == "checkmark" && !drawn && !reduceMotion
+        Image(systemName: name)
+            .symbolEffect(.drawOn, options: .speed(2), isActive: waits)
+            .opacity(waits ? 0 : 1)   // before it starts, there would be a dot
+            .onAppear { drawn = true }
     }
 }

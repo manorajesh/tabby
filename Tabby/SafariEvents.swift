@@ -29,6 +29,22 @@ actor SafariEvents {
         return perform(Self.set(Self.property("cTab", of: window), to: match))
     }
 
+    /// Makes current the first tab that shows `url`, wherever it has moved to.
+    func switchTo(url: String) -> Bool {
+        let window = Self.frontWindow
+        let match = Self.tab(where: [("pURL", NSAppleEventDescriptor(string: url))], in: window)
+        return perform(Self.set(Self.property("cTab", of: window), to: match))
+    }
+
+    /// Every tab of the front window, left to right, in two round trips however many there are; nil
+    /// if Safari couldn't be asked, or the tabs changed in between.
+    func openTabs() -> [OpenTab]? {
+        let tabs = Self.allTabs(of: Self.frontWindow)
+        guard !Task.isCancelled, let titles = every("pnam", of: tabs),
+              !Task.isCancelled, let urls = every("pURL", of: tabs), !urls.isEmpty, titles.count == urls.count else { return nil }
+        return zip(titles, urls).map { OpenTab(title: Self.text($0), url: Self.text($1)) }
+    }
+
     /// Closes the tab at `index` (1-based) only if it still shows `url`.
     func close(index: Int, url: String) -> Bool {
         let match = Self.tab(where: [("pidx", NSAppleEventDescriptor(int32: Int32(index))),
@@ -58,6 +74,9 @@ actor SafariEvents {
     }
 
     // MARK: Windows
+
+    /// Brings Safari in front of the other apps.
+    func activate() { _ = perform(Self.event("misc", "actv")) }
 
     /// Every window's id, front to back, in one round trip.
     func windowIDs() -> [Int] { (every("ID  ") ?? []).map { Int($0.int32Value) } }
@@ -221,9 +240,16 @@ actor SafariEvents {
         specifier("cwin", form: "indx", data: NSAppleEventDescriptor(int32: 1), in: .null())
     }
 
+    nonisolated private static var all: NSAppleEventDescriptor {
+        NSAppleEventDescriptor(descriptorType: typeAbsoluteOrdinal, bytes: [kAEAll], length: MemoryLayout<OSType>.size)!
+    }
+
     nonisolated private static var allWindows: NSAppleEventDescriptor {
-        specifier("cwin", form: "indx", data: NSAppleEventDescriptor(descriptorType: typeAbsoluteOrdinal, bytes: [kAEAll],
-                                                                    length: MemoryLayout<OSType>.size)!, in: .null())
+        specifier("cwin", form: "indx", data: all, in: .null())
+    }
+
+    nonisolated private static func allTabs(of window: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+        specifier("bTab", form: "indx", data: all, in: window)
     }
 
     nonisolated private static func window(_ id: Int) -> NSAppleEventDescriptor {
@@ -281,6 +307,11 @@ actor SafariEvents {
         e.setParam(window, forKeyword: keyDirectObject)
         e.setParam(NSAppleEventDescriptor(typeCode: code("bTab")), forKeyword: code("kocl"))
         return e
+    }
+
+    /// A title or address; empty for a tab without one, whose "missing value" would read "msng".
+    nonisolated static func text(_ d: NSAppleEventDescriptor) -> String {
+        d.descriptorType == typeType ? "" : d.stringValue ?? ""
     }
 
     /// Safari reports bounds as a rectangle descriptor (top, left, bottom, right), or as a list

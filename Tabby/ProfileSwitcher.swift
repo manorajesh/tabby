@@ -2,11 +2,11 @@ import AppKit
 import SafariServices
 import Synchronization
 
-/// Control-1…9 switches Safari profiles "in place", like Arc's spaces. Safari can't change a
-/// window's profile, so each profile keeps its own window: switching gives the target profile's
-/// window the current window's frame, brings it forward and hides the current one. Hidden
-/// windows stay alive (tabs, scroll positions, media), out of Mission Control and Command-`.
-/// A profile without a window gets one from its own extension instance.
+/// Control-1…9 switches Safari profiles "in place", like Arc's spaces, and Control-0 goes back to
+/// the one before. Safari can't change a window's profile, so each profile keeps its own window:
+/// switching gives the target profile's window the current window's frame, brings it forward and
+/// hides the current one. Hidden windows stay alive (tabs, scroll positions, media), out of Mission
+/// Control and Command-`. A profile without a window gets one from its own extension instance.
 final class ProfileSwitcher {
     struct Profile {
         let id: String      // "default" or the extension's profile UUID
@@ -19,7 +19,10 @@ final class ProfileSwitcher {
     /// Learned from window titles ("me — Page title"): extension profile id -> Safari profile name.
     private var names: [String: String] {
         get { UserDefaults.standard.dictionary(forKey: "profileNames") as? [String: String] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: "profileNames") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "profileNames")
+            onListChange?()
+        }
     }
 
     /// Windows tabby has hidden, so they can be shown again if tabby quits.
@@ -81,7 +84,23 @@ final class ProfileSwitcher {
         }
     }
 
-    private var savedOrder: [String] { UserDefaults.standard.stringArray(forKey: "profileOrder") ?? [] }
+    /// The profile with this id, or if Safari has given it a new one, the one of the same name.
+    func profile(id: String) -> Profile? {
+        let list = profiles
+        if let same = list.first(where: { $0.id == id }) { return same }
+        return names[id].flatMap { name in list.first { $0.name == name } }
+    }
+
+    /// The profiles' names or their order have changed.
+    var onListChange: (() -> Void)?
+
+    private var savedOrder: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "profileOrder") ?? [] }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "profileOrder")
+            onListChange?()
+        }
+    }
 
     /// The saved order, with profiles seen for the first time added.
     private var order: [String] {
@@ -94,7 +113,7 @@ final class ProfileSwitcher {
     /// Saves the place of any profile the extension reports for the first time.
     func storeChanged() {
         let order = order
-        if order != savedOrder { UserDefaults.standard.set(order, forKey: "profileOrder") }
+        if order != savedOrder { savedOrder = order }
     }
 
     /// Moves a profile to another shortcut number (0-based positions), shifting the ones between.
@@ -103,7 +122,7 @@ final class ProfileSwitcher {
         guard ids.indices.contains(from), ids.indices.contains(to), from != to else { return }
         ids.insert(ids.remove(at: from), at: to)
         let all = order
-        UserDefaults.standard.set(ids + all.filter { !ids.contains($0) }, forKey: "profileOrder")
+        savedOrder = ids + all.filter { !ids.contains($0) }
     }
 
     // MARK: Switching
@@ -112,18 +131,23 @@ final class ProfileSwitcher {
     /// again cancels a queued detour without starting another window request.
     struct SwitchQueue {
         private var current: String?
-        private var pending: (Profile, DispatchTime)?
+        private var pending: (Profile, DispatchTime, goesBack: Bool)?
         var hasPending: Bool { pending != nil }
+        /// The profile asked for last, while a switch is still under way.
+        var wanted: String? { pending?.0.id ?? current }
 
-        mutating func request(_ profile: Profile) {
-            pending = current == profile.id ? nil : (profile, .now())
+        mutating func request(_ profile: Profile, goesBack: Bool = false) {
+            pending = current == profile.id ? nil : (profile, .now(), goesBack)
         }
 
-        mutating func next() -> (Profile, DispatchTime)? {
+        mutating func next() -> (Profile, DispatchTime, goesBack: Bool)? {
             current = pending?.0.id
             defer { pending = nil }
             return pending
         }
+
+        /// The switch under way goes to another profile than it was requested for.
+        mutating func redirect(to profile: Profile) { current = profile.id }
     }
 
     private var switches = SwitchQueue()
@@ -136,26 +160,70 @@ final class ProfileSwitcher {
         rehiding?.cancel()
     }
 
+    /// Control-1…9, or Control-0 for the profile before.
     func switchTo(number: Int) {
         let list = profiles
-        guard number >= 1, number <= list.count else { NSSound.beep(); return }
+        guard number <= list.count else { NSSound.beep(); return }
+        guard !bridge.controlIsOff else {
+            fail(.needsSafariControl(for: "⌃\(number)"), over: bridge.focusedWindow()?.frame)
+            return
+        }
+        if number > 0 {
+            request(list[number - 1])
+        } else if let wanted = switches.wanted {
+            if let previous = profileBefore(wanted) { request(previous) } else { NSSound.beep() }
+        } else if let likely = profileBefore(nil) ?? shownProfile.flatMap(profile(id:)) {
+            // Which one it is shows once Safari has said which profile is in front.
+            request(likely, goesBack: true)
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    /// Where Control-0 goes from the profile `id`, or if that isn't known, from the one tabby showed
+    /// last. Safari may have given either of the two a new id since.
+    private func profileBefore(_ id: String?) -> Profile? {
+        let shown = shownProfile.flatMap(profile(id:)), before = previousProfile.flatMap(profile(id:))
+        return Self.previous(to: id ?? shown?.id, shown: shown?.id, before: before?.id).flatMap(profile(id:))
+    }
+
+    /// Where Control-0 goes from the profile `wanted`. While a switch is still under way that's
+    /// back to the one shown, so two quick taps end where they began. It's also the one shown if the
+    /// user has gone to `wanted` without tabby.
+    nonisolated static func previous(to wanted: String?, shown: String?, before: String?) -> String? {
+        [shown, before].compactMap { $0 }.first { $0 != wanted }
+    }
+
+    /// For the action in the Shortcuts app: the same switch, and why it failed if it did.
+    func switchTo(_ target: Profile) async -> String? {
+        request(target)
+        await running?.value
+        if let failure { return failure.text }
+        return shownProfile.flatMap(profile(id:))?.id == profile(id: target.id)?.id ? nil : "Safari didn’t switch profiles."
+    }
+
+    private func request(_ target: Profile, goesBack: Bool = false) {
         rehiding?.cancel()
-        switches.request(list[number - 1])
+        failure = nil
+        switches.request(target, goesBack: goesBack)
         guard running == nil else { return }
         running = Task {
-            while !Task.isCancelled, let (target, start) = switches.next() {
-                await switchTo(target, start: start)
+            while !Task.isCancelled, let (target, start, goesBack) = switches.next() {
+                await switchTo(target, start: start, goesBack: goesBack)
             }
             // A cancelled task may have been replaced before Safari replied.
             if !Task.isCancelled { running = nil }
         }
     }
 
-    private func switchTo(_ requested: Profile, start: DispatchTime) async {
+    private func switchTo(_ requested: Profile, start: DispatchTime, goesBack: Bool) async {
         let events = bridge.events
         let answer = await events.windows()
         guard !Task.isCancelled, !switches.hasPending else { return }
-        guard let windows = answer else { onWindowFailure?(nil, nil); return }
+        guard let windows = answer else {
+            fail(bridge.controlIsOff ? .needsSafariControl(for: "Switching profiles") : .profileFailure)
+            return
+        }
         let listed = DispatchTime.now()
         learnNames(windows)
         // This listing may have identified a replacement for the requested profile.
@@ -163,14 +231,23 @@ final class ProfileSwitcher {
         var target = requested
         if let name = requested.name, !updated.contains(where: { $0.id == requested.id }),
            let replacement = updated.first(where: { $0.name == name }) { target = replacement }
-        guard let front = windows.first(where: { $0.visible }) else {
+        let inFront = windows.first { $0.visible }
+        let current = inFront.flatMap(profile(of:))
+        if goesBack {
+            // Where the user is now, however they got there: a second tap comes back here.
+            if let current { shows(current) }
+            guard let previous = profileBefore(current) else { NSSound.beep(); return }
+            target = previous
+            switches.redirect(to: previous)
+        }
+        guard let front = inFront else {
             await showWithNothingInFront(target, windows: windows)
             return
         }
-        let current = profile(of: front)
         if let current { windowProfile[front.id] = current }
         log.info("profile switch: \(windows.count) windows, front \(front.id) in \(current ?? "?", privacy: .public), target \(target.id, privacy: .public)")
-        if current == target.id { shownProfile = target.id; return }
+        // Already there: the user may have gone there without tabby, from the one shown before.
+        if current == target.id { shows(target.id); return }
 
         if front.bounds.width > 100, let window = await pickWindow(for: target.id, in: windows.filter({ $0.id != front.id })) {
             // Show the target in place before hiding the current window, so nothing flashes.
@@ -181,7 +258,7 @@ final class ProfileSwitcher {
             guard !Task.isCancelled else { await putBack([front.id]); return }
             hid(front, profile: current)
             hiddenWindows.remove(window.id)
-            shownProfile = target.id
+            shows(target.id, after: current)
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             let listMs = Double(listed.uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             log.info("profile switch to \(target.id, privacy: .public) in \(ms, privacy: .public)ms (listing windows \(listMs, privacy: .public)ms)")
@@ -197,16 +274,16 @@ final class ProfileSwitcher {
         log.info("profile switch: \(windows.count) windows, none in front, target \(target.id, privacy: .public)")
         if let window = await pickWindow(for: target.id, in: windows) {
             guard await bridge.events.reveal(window) else {
-                if !Task.isCancelled { onWindowFailure?(nil, nil) }
+                if !Task.isCancelled { fail(.profileFailure) }
                 return
             }
             hiddenWindows.remove(window.id)
-            shownProfile = target.id
+            shows(target.id)
         } else if let screen = OverlayPanel.fallbackScreen {
             await createWindow(for: target, bounds: bridge.cocoaRect(Self.newWindowFrame(in: screen.visibleFrame)),
                                replacing: nil, currentProfile: nil, known: Set(windows.map(\.id)))
         } else {
-            onWindowFailure?(nil, nil)
+            fail(.profileFailure)
         }
     }
 
@@ -240,9 +317,15 @@ final class ProfileSwitcher {
         if let profile { lastWindow[profile] = window.id }
     }
 
-    /// Called with the Safari window's frame, if there is one, and the profile's name if its first
-    /// window has to be opened from Safari's menu.
-    var onWindowFailure: ((NSRect?, String?) -> Void)?
+    /// Called with what to tell the user, and the Safari window's frame, if there is one.
+    var onFailure: ((CopyToast.Message, NSRect?) -> Void)?
+    /// What went wrong since the last request.
+    private var failure: CopyToast.Message?
+
+    private func fail(_ message: CopyToast.Message, over frame: NSRect? = nil) {
+        failure = message
+        onFailure?(message, frame)
+    }
 
     /// A profile's native messaging port may still be reconnecting. Retry the same request
     /// while waiting for Safari. Older extensions ignore the retry command.
@@ -286,7 +369,7 @@ final class ProfileSwitcher {
         if !extensionRunning {
             guard let name = target.name, await bridge.openWindowFromMenu(profileName: name) else {
                 log.error("profile \(target.id, privacy: .public) has no window yet in this Safari session")
-                if !Task.isCancelled { onWindowFailure?(frame, target.name) }
+                if !Task.isCancelled { fail(target.name.map(CopyToast.Message.firstWindow) ?? .profileFailure, over: frame) }
                 return
             }
             log.info("opened the first window of profile \(target.id, privacy: .public) from Safari's menu")
@@ -317,7 +400,7 @@ final class ProfileSwitcher {
                 windowProfile[new.id] = target.id
                 if let name = new.profileName, self.names[target.id] != name { self.names[target.id] = name }
                 if let front { hid(front, profile: currentProfile) }
-                shownProfile = target.id
+                shows(target.id, after: currentProfile)
                 return
             }
             guard !Task.isCancelled, !switches.hasPending else { return }
@@ -333,7 +416,8 @@ final class ProfileSwitcher {
             case .timeout:
                 log.error("no new window for profile \(target.id, privacy: .public)")
                 self.bridge.refreshExtensionState()
-                onWindowFailure?(frame, extensionRunning ? nil : target.name)
+                let first = extensionRunning ? nil : target.name
+                fail(first.map(CopyToast.Message.firstWindow) ?? .profileFailure, over: frame)
                 return
             }
         }
@@ -344,6 +428,18 @@ final class ProfileSwitcher {
     private var shownProfile: String? {
         get { UserDefaults.standard.string(forKey: "shownProfile") }
         set { UserDefaults.standard.set(newValue, forKey: "shownProfile") }
+    }
+
+    /// The profile shown before that one, for Control-0.
+    private var previousProfile: String? {
+        get { UserDefaults.standard.string(forKey: "previousProfile") }
+        set { UserDefaults.standard.set(newValue, forKey: "previousProfile") }
+    }
+
+    /// Safari now shows the profile `id`, after `current` if that's known.
+    private func shows(_ id: String, after current: String? = nil) {
+        if let before = current ?? shownProfile, before != id { previousProfile = before }
+        shownProfile = id
     }
 
     private var rehiding: Task<Void, Never>?

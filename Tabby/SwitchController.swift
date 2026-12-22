@@ -11,14 +11,28 @@ import AppKit
 /// - Control released or Return: switch to the selection. Esc: cancel.
 /// - W: close the selected tab, as Q quits the selected app in the app switcher.
 /// - M: mute or unmute the selected tab.
+/// - /: search every open tab of the window. The switcher then stays up without Control, W and M
+///   are letters like any other, and clicking elsewhere or leaving Safari cancels as Esc does.
 final class SwitchController {
-    private struct Session {
+    struct Session {
         var context: TabStore.Context
         var selected: Int
         var windowFrame: NSRect?
         let reverse: Bool
         /// The tab in front as the switch began; any of the rest once that one is closed.
         var front: [TabInfo]
+        /// Once "/" has turned the switcher into a search. `context.tabs` are the matches shown.
+        var search: TabSearch?
+        var query = ""
+
+        /// Whether the selected tab is in front already: the first of the recent ones, but anywhere
+        /// among matches. Once the one in front has been closed, Safari has chosen another itself,
+        /// and nobody knows which.
+        var isInFront: Bool {
+            guard front.count == 1 else { return false }
+            guard let search else { return selected == 0 }
+            return context.tabs.indices.contains(selected) && context.tabs[selected].id == search.current
+        }
     }
 
     /// Delay after Tab is released (with Control still held) before the overlay appears.
@@ -38,6 +52,8 @@ final class SwitchController {
     private let overlay = OverlayPanel()
     private var session: Session?
     private var pendingShow: DispatchWorkItem?
+    /// Asks Safari for the window's tabs, for a search.
+    private var listing: Task<Void, Never>?
     /// Asks Safari whether the session is about the window in front.
     private var frontCheck: Task<Void, Never>?
     var keys: KeyTap?
@@ -57,6 +73,18 @@ final class SwitchController {
             self.session?.selected = index
             self.overlay.select(index)
         }
+        overlay.onType = { [weak self] text in
+            self?.session?.query = text
+            self?.showMatches(typed: true)
+        }
+        overlay.onLeave = { [weak self] in self?.endSearch() }
+        overlay.onSearchKey = { [weak self] action in
+            switch action {
+            case .commit, .cancel: self?.keys?.endSession()
+            default: break
+            }
+            self?.handle(action)
+        }
     }
 
     func handle(_ action: KeyTap.Action) {
@@ -67,6 +95,7 @@ final class SwitchController {
         case .move(let direction): move(direction)
         case .close: closeSelected()
         case .mute: toggleMute()
+        case .search: startSearch()
         case .commit: commit()
         case .cancel: cancel()
         case .profile, .copyLink, .copyMarkdownLink: break
@@ -76,6 +105,13 @@ final class SwitchController {
     /// Called when state or thumbnails change, to keep a visible overlay current.
     func storeChanged() {
         guard var s = session, overlay.isShown else { return }
+        if s.search != nil {
+            // The window has closed, or Safari has quit.
+            guard let fresh = store.tabs(profile: s.context.profile, windowId: s.context.windowId) else { return endSearch() }
+            session?.search?.update(from: fresh)
+            if pendingShow == nil { showMatches() }
+            return
+        }
         // Titles and sound can change while the switcher is up; its tabs and their order stay.
         if let fresh = store.tabs(profile: s.context.profile, windowId: s.context.windowId) {
             let byID = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -133,6 +169,7 @@ final class SwitchController {
     private func step(reverse: Bool, isRepeat: Bool) {
         guard var s = session else { return }
         let n = s.context.tabs.count
+        guard n > 0 else { return }   // a search without matches
         // The first auto-repeat of a held Tab only reveals the overlay; later repeats cycle.
         if !(isRepeat && !overlay.isShown) {
             frontCheck?.cancel()
@@ -151,6 +188,7 @@ final class SwitchController {
         frontCheck?.cancel()
         if !overlay.isShown { show() }
         let n = s.context.tabs.count
+        guard n > 0 else { return }
         switch direction {
         case .left: s.selected = (s.selected - 1 + n) % n
         case .right: s.selected = (s.selected + 1) % n
@@ -196,9 +234,62 @@ final class SwitchController {
         let tab = s.context.tabs[s.selected]
         store.markMuted(profile: s.context.profile, windowId: s.context.windowId, tabID: tab.id, muted: muted)
         bridge.setMuted(tab: tab, profile: s.context.profile, muted: muted)
-        overlay.refresh(tabs: s.context.tabs, profile: s.context.profile, store: store)
+        overlay.refresh(tabs: s.context.tabs, profile: s.context.profile, store: store, muting: true)
         overlay.announce(muted ? "Muted" : "Unmuted")
     }
+
+    // MARK: Search
+
+    /// Turns the switcher into a search of every open tab of the window. Safari is asked for them
+    /// now, and they're forgotten as the search ends; without Safari control, or an answer, it
+    /// searches the recent ones.
+    private func startSearch() {
+        guard var s = session, s.search == nil else { return }
+        frontCheck?.cancel()
+        if !overlay.isShown { show() }
+        let recent = store.tabs(profile: s.context.profile, windowId: s.context.windowId) ?? s.context.tabs
+        s.search = TabSearch(recent: recent)
+        session = s
+        overlay.startTyping()
+        // Safari nearly always answers within this, and the switcher changes size only once.
+        let work = DispatchWorkItem { [weak self] in self?.showMatches() }
+        pendingShow = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        listing = Task.immediate {
+            let open = await bridge.openTabs()
+            guard !Task.isCancelled, let s = session, s.search != nil else { return }
+            if let open { session?.search = TabSearch(recent: recent, open: open) }
+            // The tab in front was selected only if no other recent one matched; now one may.
+            showMatches(typed: !s.query.isEmpty && s.isInFront)
+        }
+    }
+
+    /// Shows the tabs that match what's typed. The selection stays on its tab, or goes to the best
+    /// match once something new was `typed`.
+    private func showMatches(typed: Bool = false) {
+        pendingShow?.cancel()
+        pendingShow = nil
+        guard var s = session, let search = s.search else { return }
+        let matches = search.matches(s.query)
+        let selected = s.context.tabs.indices.contains(s.selected) ? s.context.tabs[s.selected].id : nil
+        s.selected = (typed ? nil : matches.firstIndex { $0.id == selected }) ?? search.best(of: matches)
+        let frame = s.windowFrame ?? OverlayPanel.fallbackScreen?.visibleFrame ?? .zero
+        let shown = overlay.showMatches(matches, of: search.tabs.count, profile: s.context.profile, selected: s.selected,
+                                        over: frame, store: store)
+        s.context.tabs = Array(matches.prefix(shown))
+        s.selected = min(s.selected, max(0, shown - 1))
+        session = s
+        if typed { overlay.announceSelection() }
+    }
+
+    /// Leaves the search without switching; nothing without one.
+    func endSearch() {
+        guard session?.search != nil else { return }
+        keys?.endSession()
+        cancel()
+    }
+
+    // MARK: Showing
 
     private func scheduleShow(after delay: TimeInterval) {
         guard session != nil, !overlay.isShown else { return }
@@ -220,11 +311,12 @@ final class SwitchController {
         pendingShow?.cancel()
         pendingShow = nil
         frontCheck?.cancel()
+        listing?.cancel()
         // The switcher goes after Safari has been told to switch, not before.
         defer { overlay.hide() }
         guard let s = session else { return }
         session = nil
-        guard s.selected > 0, s.selected < s.context.tabs.count else { return }
+        guard s.context.tabs.indices.contains(s.selected), !s.isInFront else { return }
         let tab = s.context.tabs[s.selected]
         // The page in front may have changed since the switch began.
         let front = s.front + (store.tabs(profile: s.context.profile, windowId: s.context.windowId)?.prefix(1) ?? [])
@@ -232,6 +324,7 @@ final class SwitchController {
         bridge.activate(tab: tab, front: front, profile: s.context.profile) { [weak self] in
             log.info("the tab isn't in the front window: Safari's own tab order")
             self?.store.reloadState()   // the tab wasn't activated after all
+            guard s.search == nil else { return }   // the next tab isn't what was searched for
             self?.bridge.cycleInTabOrder(reverse: s.reverse)
         }
         SwitchCounter.increment()
@@ -241,6 +334,7 @@ final class SwitchController {
         pendingShow?.cancel()
         pendingShow = nil
         frontCheck?.cancel()
+        listing?.cancel()
         overlay.hide()
         session = nil
     }

@@ -45,15 +45,25 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.minimumWidth = (MenuMetrics.titleX + widest + 72).rounded(.up)
     }
 
-    /// Return and Space reach the highlighted row.
+    /// The menu is about to open.
+    var onOpen: (() -> Void)?
+
+    func menuWillOpen(_ menu: NSMenu) {
+        if menu === self.menu { onOpen?() }
+    }
+
+    /// The keys reach the highlighted row, and the row knows whether they brought it the highlight.
     func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
-        guard let row = item?.view as? PressableMenuRow, row.window?.firstResponder !== row else { return }
-        row.window?.makeFirstResponder(row)
+        for case let row as PressableMenuRow in menu.items.map(\.view) where row !== item?.view { row.lostHighlight() }
+        guard let row = item?.view as? PressableMenuRow else { return }
+        if NSApp.currentEvent?.type == .keyDown { row.isChosen = true }
+        if row.window?.firstResponder !== row { row.window?.makeFirstResponder(row) }
     }
 
     // MARK: Building
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === self.menu else { return }   // the submenus are built with it
         menu.removeAllItems()
         bridge.refreshExtensionState()
 
@@ -140,12 +150,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private var previewFrame: NSRect = .zero
 
     private func previewSize(_ tracking: Bool) {
-        guard tracking else {
-            preview?.hide()
-            preview = nil
-            return
-        }
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) else { return }
+        preview?.hide()
+        preview = nil
+        guard tracking else { return }
+        // At the very top of a screen the pointer is on its frame's edge, which `contains` leaves out.
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })
+            ?? NSScreen.main else { return }
         previewFrame = screen.visibleFrame
         if let frame = bridge.focusedWindow()?.frame, screen.frame.contains(NSPoint(x: frame.midX, y: frame.midY)) {
             previewFrame = frame
@@ -157,6 +167,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func refreshPreview() { preview?.showPreview(over: previewFrame) }
 
     func menuDidClose(_ menu: NSMenu) {
+        for case let row as PressableMenuRow in menu.items.map(\.view) { row.lostHighlight() }
+        guard menu === self.menu else { return }
         previewSize(false)
         settingsSection.reset()
     }
@@ -171,15 +183,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 Settings.historySize = Int(value.rounded())
                 if old != Settings.historySize { self?.refreshPreview() }
             })
-        history.slider.onTracking = { [weak self] in self?.previewSize($0) }
+        history.onTracking = { [weak self] in self?.previewSize($0) }
         let size = SliderRow(
             title: "Switcher size", range: Settings.overlayScaleRange, value: Settings.overlayScale, ticks: 0,
-            step: 0.01, detent: 1, format: { "\(Int(($0 * 100).rounded()))%" }, onChange: { [weak self] value in
+            step: 0.01, detent: 1, keyStep: 0.05, format: { "\(Int(($0 * 100).rounded()))%" }, onChange: { [weak self] value in
                 let old = Settings.overlayScale
                 Settings.overlayScale = value
                 if old != Settings.overlayScale { self?.refreshPreview() }
             })
-        size.slider.onTracking = { [weak self] in self?.previewSize($0) }
+        size.onTracking = { [weak self] in self?.previewSize($0) }
         let profiles = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
         profiles.submenu = makeProfilesMenu()
         let thumbnails = NSMenuItem(title: "Thumbnails", action: nil, keyEquivalent: "")
@@ -195,6 +207,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             }),
             viewItem(SwitchRow(title: "Copy Link with ⇧⌘C", isOn: Settings.copyLinkShortcut) { on in
                 Settings.copyLinkShortcut = on
+                return on
+            }),
+            // On its own: the action in the Shortcuts app copies links without the shortcut.
+            viewItem(SwitchRow(title: "Copy Links Without Tracking", isOn: Settings.cleanCopiedLinks) { on in
+                Settings.cleanCopiedLinks = on
                 return on
             }),
             viewItem(SwitchRow(title: "Picture in Picture on Tab Switch", isOn: Settings.autoPictureInPicture) {
@@ -223,6 +240,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     /// that never get one.
     private func makeThumbnailsMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
         menu.autoenablesItems = false
         var hide: SwitchRow?
         menu.addItem(viewItem(SwitchRow(title: "Page Thumbnails", isOn: Settings.thumbnails) { [weak self] on in
@@ -281,6 +299,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     /// The shortcuts switch, then the profiles in shortcut order, dragged to reorder.
     private func makeProfilesMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
         menu.autoenablesItems = false
         let names = Array(profileNames().prefix(9))
         var list: ProfileOrderView?
@@ -308,6 +327,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func viewItem(_ view: NSView) -> NSMenuItem {
         let item = NSMenuItem()
         item.view = view
+        if let row = view as? SwitchRow { item.isEnabled = row.isEnabled }
         return item
     }
 

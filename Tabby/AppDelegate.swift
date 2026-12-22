@@ -27,9 +27,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let store = TabStore()
     private var lastKeyRequest = Date.distantPast
-    private let bridge = SafariBridge()
+    let bridge = SafariBridge()
     private lazy var controller = SwitchController(store: store, bridge: bridge)
-    private lazy var profiles = ProfileSwitcher(store: store, bridge: bridge)
+    private(set) lazy var profiles = ProfileSwitcher(store: store, bridge: bridge)
     private lazy var keys = KeyTap { [weak self] action in
         switch action {
         case .profile(let number): self?.profiles.switchTo(number: number)
@@ -48,6 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Tabby has no windows but must keep listening for Control-Tab.
         ProcessInfo.processInfo.disableAutomaticTermination("tabby listens for Control-Tab")
+        // Opened for an action from the Shortcuts app, tabby starts out hidden, and a hidden app's
+        // switcher and messages never show.
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         // Mission Control's arrow keys, if a switch was cut short last time.
         SystemShortcuts.resume()
 
@@ -68,11 +71,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wakeObservation = workspace.notificationCenter.addObserver(of: workspace, for: .didWake) {
             [weak self] _ in self?.updater.checkIfDue()
         }
+        sleepObservation = workspace.notificationCenter.addObserver(of: workspace, for: .willSleep) {
+            [weak self] _ in self?.controller.endSearch()
+        }
         bridge.onExtensionStateChange = { [weak self] in self?.stateChanged() }
         // Windows hidden for profile shortcuts come back when Safari reopens: hide them again.
         bridge.onLaunch = { [weak self] in self?.profiles.safariLaunched() }
         bridge.onQuit = { [weak self] in self?.store.forgetSession() }
         bridge.handlerKeys = { [weak self] in self?.store.handlerKeys ?? [:] }
+        bridge.recentTabs = { [weak self] in self?.store.recentForHello() ?? [:] }
+        store.onRecentWanted = { [weak self] in self?.bridge.sendHello() }
         // Any process can post the notification behind this: answer at most every two seconds.
         store.onNeedKey = { [weak self] in
             guard let self, -lastKeyRequest.timeIntervalSinceNow > 2 else { return }
@@ -80,11 +88,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bridge.sendHello()
         }
         bridge.sendHello()
-        profiles.onWindowFailure = { [weak self] frame, name in
-            guard let self else { return }
-            if toast == nil { toast = CopyToast() }
-            toast?.show(name.map(CopyToast.Message.firstWindow) ?? .profileFailure, over: frame)
+        profiles.onFailure = { [weak self] message, frame in self?.say(message, over: frame) }
+        bridge.onControlNeeded = { [weak self] shortcut in
+            self?.say(.needsSafariControl(for: shortcut), over: self?.bridge.focusedWindow()?.frame)
         }
+        // The Shortcuts app and Spotlight list the profiles by name.
+        profiles.onListChange = { TabbyShortcuts.updateAppShortcutParameters() }
+        TabbyShortcuts.updateAppShortcutParameters()
         profiles.pruneHiddenWindows()
         bridge.onAutomationChange = { [weak self] in self?.updateStatusIcon() }
         bridge.mayPromptForAutomation = { [weak self] in self?.onboarding?.hasReachedSafariControl ?? true }
@@ -147,6 +157,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusIcon()
     }
 
+    /// Shows a message over Safari's window. An action from the Shortcuts app can run while another
+    /// app is in front, which the pill would only be in the way of: that reports in its own place.
+    private func say(_ message: CopyToast.Message, over frame: NSRect?) {
+        guard bridge.isFrontmost else { return }
+        if toast == nil { toast = CopyToast() }
+        toast?.show(message, over: frame)
+    }
+
     // MARK: Copy link
 
     /// Shift-Command-C: copies the current page's URL and confirms with a toast. Safari's own
@@ -157,29 +175,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let context = store.context(windowTitle: window?.title)
         let tab = context?.tabs.first
         Task.immediate {
-            let page = FrontPage.toCopy(safari: await bridge.currentPage(title: asMarkdown), reported: tab)
-            copyLink(asMarkdown: asMarkdown, url: page.url, title: page.title, over: window?.frame)
+            let answer = await bridge.currentPage(title: asMarkdown)
+            let copied = copy(FrontPage.toCopy(safari: answer, reported: tab), asMarkdown: asMarkdown, over: window?.frame)
+            guard copied == nil else { return }
+            // Without Safari control, a page the extension can't see may well have an address.
+            let unknown = bridge.controlIsOff && (tab?.url ?? "").isEmpty
+            say(unknown ? .needsSafariControl(for: asMarkdown ? "⌥⇧⌘C" : "⇧⌘C") : .noAddress, over: window?.frame)
         }
     }
 
-    private func copyLink(asMarkdown: Bool, url: String?, title: String?, over frame: NSRect?) {
-        guard let url, !url.isEmpty, !url.hasPrefix("safari-resource:"), !url.hasPrefix("favorites:") else {
-            NSSound.beep()
-            return
-        }
+    /// Copies the page's link and says so. Returns what was copied, nil for a page without an address.
+    func copy(_ page: FrontPage, asMarkdown: Bool, over frame: NSRect?) -> String? {
+        guard let address = page.url, !address.isEmpty,
+              !address.hasPrefix("safari-resource:"), !address.hasPrefix("favorites:") else { return nil }
+        let url = Settings.cleanCopiedLinks ? LinkCleaner.clean(address) : address
+        let text = asMarkdown ? MarkdownLink.make(title: page.title ?? "", url: url) : url
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        if asMarkdown {
-            let title = title ?? ""
-            pasteboard.setString(MarkdownLink.make(title: title, url: url), forType: .string)
-        } else {
-            pasteboard.declareTypes([.string, .URL], owner: nil)
-            pasteboard.setString(url, forType: .string)
-            pasteboard.setString(url, forType: .URL)
-        }
-
-        if toast == nil { toast = CopyToast() }
-        toast?.show(asMarkdown ? .markdown : .url, over: frame)
+        pasteboard.setString(text, forType: .string)
+        if !asMarkdown { pasteboard.setString(url, forType: .URL) }
+        if url == address { say(asMarkdown ? .markdown : .url, over: frame) }
+        else { say(asMarkdown ? .cleanMarkdown : .cleanURL, over: frame) }
+        return text
     }
 
     // MARK: Login item
@@ -208,6 +225,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   return tab.flatMap { Settings.site(of: $0.url) } },
                               showGuide: { [weak self] in self?.showOnboarding() },
                               showAbout: { AppInfo.showAboutPanel() }, updater: updater)
+        // A search holds no key, so nothing else would end it.
+        menu.onOpen = { [weak self] in self?.controller.endSearch() }
         item.menu = menu.menu
         statusMenu = menu
     }
@@ -244,6 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var showsWarning = false
     private var settingsObservation: NotificationCenter.ObservationToken?
     private var wakeObservation: NotificationCenter.ObservationToken?
+    private var sleepObservation: NotificationCenter.ObservationToken?
 
     /// The cat, with an exclamation mark beside it when something needs attention, and a small dot
     /// at its lower right on a dev build.

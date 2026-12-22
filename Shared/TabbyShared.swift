@@ -44,6 +44,9 @@ nonisolated enum Shared {
     /// Favicons the extension fetched, named by `TabInfo.icon`.
     static var iconsDir: URL? { container?.appending(path: "icons", directoryHint: .isDirectory) }
 
+    /// Which tabs each profile used last, while Safari is closed (see `RecentTabs`).
+    static var recentDir: URL? { container?.appending(path: "recent", directoryHint: .isDirectory) }
+
     static func stateFile(profile: String) -> URL? {
         stateDir?.appending(path: "\(profile).json", directoryHint: .notDirectory)
     }
