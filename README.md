@@ -29,7 +29,7 @@
 - **Hold Control and press Tab** to open the switcher showing your recent tabs. Press Tab or
   Shift-Tab, or the arrow keys, to move through them; hold one to keep cycling. Let go of
   Control or press Return to switch, or press Esc to cancel. Press W to close the selected tab, as Q quits
-  an app in the macOS app switcher. You can also point at a tab, or click it. While the switcher is up,
+  an app in the macOS app switcher; pinned tabs stay. You can also point at a tab, or click it. While the switcher is up,
   tabby briefly turns off Mission Control's Control-arrow shortcuts so the arrows reach it.
   A tab playing sound shows a speaker after its title; press M to mute or unmute the selected tab.
   Stay on a tab for a moment, or search, and its full title and site appear under the cards.

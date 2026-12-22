@@ -73,6 +73,8 @@ nonisolated struct TabInfo: Codable, Equatable {
     var audible: Bool? = nil
     /// Muted in Safari, by its tab bar or from the switcher.
     var muted: Bool? = nil
+    /// Pinned in Safari, which doesn't let it be closed.
+    var pinned: Bool? = nil
 }
 
 /// Most-recently-used tabs of one Safari window; `tabs[0]` is the active tab.

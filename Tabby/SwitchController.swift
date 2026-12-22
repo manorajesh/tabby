@@ -9,7 +9,7 @@ import AppKit
 ///   row above or below.
 /// - Pointer: moving over a card selects it; clicking switches to it.
 /// - Control released or Return: switch to the selection. Esc: cancel.
-/// - W: close the selected tab, as Q quits the selected app in the app switcher.
+/// - W: close the selected tab, as Q quits the selected app in the app switcher. Not a pinned one.
 /// - M: mute or unmute the selected tab.
 /// - /: search every open tab of the window. The switcher then stays up without Control, W and M
 ///   are letters like any other, and clicking elsewhere or leaving Safari cancels as Esc does.
@@ -203,6 +203,12 @@ final class SwitchController {
     private func closeSelected() {
         guard var s = session, s.context.tabs.indices.contains(s.selected) else { return }
         frontCheck?.cancel()
+        // Told to close a pinned tab, Safari only goes to it.
+        if s.context.tabs[s.selected].pinned == true {
+            if !overlay.isShown { show() }
+            NSSound.beep()
+            return overlay.announce("Pinned tabs can't be closed")
+        }
         let tab = s.context.tabs.remove(at: s.selected)
         if s.front.contains(where: { $0.id == tab.id }) { s.front = s.context.tabs }
         // Safari's tab positions after it move up by one.

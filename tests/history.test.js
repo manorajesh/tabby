@@ -373,6 +373,17 @@ test("a switch there and back is sent, even before the first one is stored", asy
     assert.equal(count(sent, "state"), before + 1);
 });
 
+test("tabby hears which tabs are pinned, also when that changes without an event", async () => {
+    const { tabs, sent, run } = await setup(() => ({ stored: true }), { initial: [{ ...tab(1, true), pinned: true }, tab(2)] });
+    const pinned = () => sent.filter(m => m.type === "state").at(-1).windows[0].tabs.map(t => t.pinned);
+    run("flush()");
+    assert.deepEqual([...pinned()], [true]);
+    await settle();
+    tabs.query = async () => [tab(1, true), tab(2)];
+    await run("refreshAudible()");
+    assert.deepEqual([...pinned()], [undefined]);
+});
+
 test("a title cut in the middle of an emoji is sent whole", async () => {
     const { events, sent, run } = await setup();
     events["tabs.onUpdated"](1, { title: "Great news \ud83d" }, { ...tab(1, true), title: "Great news \ud83d" });

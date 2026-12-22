@@ -82,7 +82,8 @@ function flush() {
             if (t.incognito) isPrivate = true;
             // A page can cut its title in the middle of an emoji, and Safari sends no message with half a one.
             list.push({ id: t.id, title: (t.title || "").toWellFormed(), url: t.url || "", index: t.index,
-                        icon: iconFor(t) || null, audible: !!t.audible, muted: !!t.muted });
+                        icon: iconFor(t) || null, audible: !!t.audible, muted: !!t.muted,
+                        ...(t.pinned && { pinned: true }) });
             if (list.length === MAX_TABS) break;
         }
         windows.push(isPrivate ? { id: windowId, tabs: list, private: true } : { id: windowId, tabs: list });
@@ -149,6 +150,7 @@ function remember(tab) {
         incognito: tab.incognito ?? prev.incognito ?? false,
         audible: tab.audible ?? prev.audible ?? false,
         muted: tab.mutedInfo?.muted ?? prev.muted ?? false,
+        pinned: tab.pinned ?? prev.pinned ?? false,
         loading: tab.status ? tab.status === "loading" : (prev.loading ?? false),
         // tabby's own notes about the tab.
         icon: (keepIcon && prev.icon) || null,            // the icon file its card shows
@@ -612,8 +614,8 @@ async function seed() {
     if (tab) scheduleCapture(active.id, tab.id, 400);
 }
 
-// ---------- sound ----------
-// Safari reports which tabs are playing sound and which are muted, but sends no update when that
+// ---------- sound and pins ----------
+// Safari reports which tabs are playing sound, muted or pinned, but sends no update when that
 // changes: tabby asks at the start of each switch instead (with the "capture" command), so nothing
 // runs in between.
 
@@ -624,9 +626,11 @@ async function refreshAudible() {
         for (const t of tabs.values()) {
             const audible = !!now.get(t.id)?.audible;
             const muted = !!now.get(t.id)?.mutedInfo?.muted;
-            if (!!t.audible === audible && !!t.muted === muted) continue;
+            const pinned = !!now.get(t.id)?.pinned;
+            if (!!t.audible === audible && !!t.muted === muted && !!t.pinned === pinned) continue;
             t.audible = audible;
             t.muted = muted;
+            t.pinned = pinned;
             if (inTop(t.id)) changed = true;
         }
         if (changed) flush();
