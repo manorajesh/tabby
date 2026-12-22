@@ -35,9 +35,11 @@
   Stay on a tab for a moment and its full title and site appear under the cards.
   With VoiceOver on, tabby reads each tab as you move to it.
 - **Press /** with the switcher up to search every open tab of the window, not only the recent ones, by
-  title and address. Let go of Control and type: the order of words, capitals and accents don't matter.
-  Arrows or Tab move, Return or a click switches, Esc or a click elsewhere leaves. The search starts
-  from your recent tabs, then the others in Safari's order. Without Safari control it finds recent tabs only.
+  title and address. Let go of Control and type: the order of words, capitals and accents don't matter,
+  and initials will do (`hn` for Hacker News). If nothing matches well as typed, tabby guesses: beginnings
+  of words (`swfor` for Swift Forums), typos (`gihtub`) and left-out letters (`ytb` for YouTube).
+  Arrows or Tab move, Return or a click switches, Esc or a click elsewhere leaves. The best
+  matches come first, then your recent tabs, then the others in Safari's order. Without Safari control it finds recent tabs only.
 - **Picture in Picture on tab switch**, like Arc: switch away from a tab playing a video (with tabby,
   a click or a new tab) and the video follows you in Picture in Picture; switch back and it returns
   to the page. A minimised or hidden window keeps its video, as does a profile you switch away
@@ -204,7 +206,7 @@ and private tabs never get a thumbnail: their cards show the site's icon.
 | `Tabby/ProfileSwitcher.swift` | Profile order and Safari window switching |
 | `Tabby/SwitchController.swift` | Quick switch vs. switcher |
 | `Tabby/OverlayPanel.swift` | The switcher |
-| `Tabby/TabSearch.swift`, `Tabby/SearchField.swift` | Searching open tabs: matches and their order, the text field |
+| `Tabby/TabSearch.swift`, `Tabby/SearchText.swift`, `Tabby/SearchField.swift` | Searching open tabs: matches and their order, the text field |
 | `Tabby/SafariBridge.swift` | Safari permissions, extension messages and window frame |
 | `Tabby/SafariEvents.swift` | Apple Events for tabs and windows on a dedicated serial executor |
 | `Tabby/OnboardingWindow.swift` | Setup guide |

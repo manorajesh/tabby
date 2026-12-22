@@ -262,8 +262,8 @@ final class OverlayPanel: NSPanel {
     private static let captionDelay: TimeInterval = 0.6
     private var captionTimer: Timer?
 
-    /// Brings the line under the cards once the selection has rested for a moment. Then it stays, and
-    /// follows the selection.
+    /// Brings the line under the cards once the selection has rested for a moment, or at once with a
+    /// search (`showMatches`). Then it stays, and follows the selection.
     private func showCaptionLater() {
         captionTimer?.invalidate()
         captionTimer = nil
@@ -278,10 +278,16 @@ final class OverlayPanel: NSPanel {
 
     // MARK: Searching
 
+    /// Counts the search field's moves, so only the last one brings back the real field.
+    private var moves = 0
+
     /// Takes the keyboard for a search. The switcher stays as it is until the first `showMatches`.
     func startTyping() {
         guard isShown, field == nil else { return }
         cardsBeforeSearch = model.cards.count
+        // The line under the cards comes with the search field, in one movement.
+        captionTimer?.invalidate()
+        captionTimer = nil
         model.isTyping = true
         let field = SearchField(level: level, behavior: collectionBehavior)
         self.field = field
@@ -309,8 +315,10 @@ final class OverlayPanel: NSPanel {
         }
         // Matches come and go at once: typing is quicker than any animation.
         let moves = resizes && animates
+        if moves { carryText(on: field) }
         change(moves ? .spring(duration: 0.22, bounce: 0) : nil, then: moves ? fitPanel() : nil) {
             if model.layout != layout { model.layout = layout }
+            model.showsCaption = true
             if model.cards != cards { model.cards = cards }
             model.selected = max(0, min(selected, cards.count - 1))
             model.query = field.text
@@ -321,6 +329,20 @@ final class OverlayPanel: NSPanel {
         field.place(over: NSRect(x: left, y: top - text.height, width: text.width, height: text.height),
                     font: layout.metrics.fieldFont, ink: model.darkText ? .black : .white)
         return cards.count
+    }
+
+    /// While the search field moves, the switcher draws its text; the real field is in a panel of its
+    /// own, which can't follow, and takes over once it's there.
+    private func carryText(on field: SearchField) {
+        moves += 1
+        let move = moves
+        field.isHiddenWhileMoving = true
+        model.isTyping = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self, weak field] in
+            guard let self, let field, self.field === field, self.isShown, self.moves == move else { return }
+            field.isHiddenWhileMoving = false
+            self.change { self.model.isTyping = true }
+        }
     }
 
     /// Changes the model with `animation`; without one, nothing moves, not even what has a
@@ -692,6 +714,7 @@ struct SwitcherCard: Equatable, Identifiable {
     /// What's typed in a search. The field itself shows it; the switcher draws only the empty
     /// field's hint and, once the search has ended, the text it goes away with.
     var query = ""
+    /// Whether the real field is showing it.
     var isTyping = false
     /// How many matches there's no room for.
     var unseen = 0
@@ -742,6 +765,10 @@ struct SwitcherView: View {
     private func cards(ink: Color, strong: Bool) -> some View {
         let layout = model.layout
         return ZStack(alignment: .topLeading) {
+            // Always there, so that it slides out from behind the cards with the glass's edge: a view
+            // that's new appears where it ends up, and the edge would come past it.
+            SearchHeader(model: model, ink: ink, strong: strong)
+                .opacity(layout.isSearch ? 1 : 0)
             ForEach(Array(zip(model.cards, layout.cardFrames).enumerated()), id: \.element.0.id) { i, placed in
                 let (card, frame) = placed
                 CardView(card: card, layout: layout, isSelected: i == model.selected,
@@ -759,9 +786,6 @@ struct SwitcherView: View {
             }
         }
         .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
-        .overlay(alignment: .top) {
-            if layout.isSearch { SearchHeader(model: model, ink: ink, strong: strong) }
-        }
         .overlay {
             if layout.isSearch, model.cards.isEmpty {
                 Text(Self.noMatches).font(.system(size: layout.metrics.fontSize)).foregroundStyle(ink)
@@ -816,16 +840,18 @@ struct SearchHeader: View {
                     .padding(.trailing, 12 * m.user)
             }
         }
-        .frame(width: field.width, height: field.height)
-        .padding(.top, field.minY)
-        .transition(.opacity)
+        .frame(width: field.width, height: m.fieldHeight)
+        // What's new in it, like "+3 more", moves along too.
+        .geometryGroup()
+        .offset(x: field.minX, y: field.minY)
         // The text field and the cards say it.
         .accessibilityHidden(true)
     }
 }
 
 /// The selected tab's full title and its site, under all the cards. It comes when the selection has
-/// rested a moment (`showCaptionLater`), and from then on fades from one tab's to the next.
+/// rested a moment (`showCaptionLater`) or with a search (`showMatches`), and from then on fades from
+/// one tab's to the next.
 struct SelectionCaption: View {
     let card: SwitcherCard
     let layout: SwitcherLayout

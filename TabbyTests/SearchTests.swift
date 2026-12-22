@@ -37,6 +37,94 @@ struct TabSearchTests {
         #expect(TabSearch(recent: [], open: open).matches(query).map(\.index) == places)
     }
 
+    private func found(_ query: String, in titles: [String]) -> [String] {
+        let pages = titles.enumerated().map { OpenTab(title: $1, url: "https://site\($0).example/") }
+        return TabSearch(recent: [], open: pages).matches(query).map(\.title)
+    }
+
+    /// Typed badly, or hardly at all.
+    @Test(arguments: [
+        // Initials
+        ("hn", "Hacker News"), ("yt", "YouTube"), ("gpr", "GitHub Pull Requests"), ("ghpr", "GitHub Pull Requests"),
+        ("lotr", "The Lord of the Rings"),
+        // Beginnings of words
+        ("swfor", "Swift Forums"), ("hackernews", "Hacker News"), ("gitpull", "GitHub – Pull requests"), ("gopr", "Google Cloud Pricing"),
+        // Slips
+        ("gihtub", "GitHub"), ("igthub", "GitHub"), ("githib", "GitHub"), ("gitthub", "GitHub"), ("wikipdeia", "Wikipedia"),
+        ("wikpe", "Wikipedia"), ("calandar", "Calendar"), ("resturant", "Restaurants nearby"), ("koeln", "Köln"),
+        // Letters left out
+        ("ytb", "YouTube"), ("wkpd", "Wikipedia"), ("cldr", "Calendar"),
+        // Several words, in any order
+        ("gihtub hn", "Hacker News on GitHub"), ("fourms swift", "Swift Forums"),
+    ])
+    func meant(query: String, title: String) {
+        #expect(found(query, in: ["Weather", title, "Recipes"]) == [title])
+    }
+
+    @Test(arguments: ["zzz", "mial zzz", "come", "xylophone", "2025", "bail", "mb"])
+    func tooFarOff(query: String) {
+        #expect(found(query, in: ["Mail", "Budget 2024", "Main page", "Rail timetable"]).isEmpty)
+    }
+
+    /// The better a word fits, the earlier the tab comes; equally good ones stay in order.
+    @Test func bestFirst() {
+        #expect(found("art", in: ["Smart home", "Art museum", "Party", "Modern art"]) == ["Art museum", "Modern art", "Smart home", "Party"])
+        let pages = [OpenTab(title: "A", url: "https://a.example/x9mailq"), OpenTab(title: "B", url: "https://b.example/mail"),
+                     OpenTab(title: "C", url: "https://mail.example/")]
+        #expect(TabSearch(recent: [], open: pages).matches("mail").map(\.title) == ["C", "B", "A"])
+        #expect(found("calender", in: ["Calculator render", "Calendar"]) == ["Calendar"])
+    }
+
+    /// What's typed right finds only that.
+    @Test func noGuessingWithoutNeed() {
+        #expect(found("mail", in: ["Main page", "Mail", "Material", "Gmail"]) == ["Mail", "Gmail"])
+        #expect(found("hn", in: ["Technology", "Hacker News", "Hidden"]) == ["Technology", "Hacker News"])
+        // Letters that happen to be in an address are no reason not to guess.
+        let pages = [OpenTab(title: "Video", url: "https://a.example/?id=x8ytb3"), OpenTab(title: "YouTube", url: "https://b.example/")]
+        #expect(TabSearch(recent: [], open: pages).matches("ytb").map(\.title) == ["Video", "YouTube"])
+    }
+
+    /// Characters made of several, whole or in pieces, at the start of a title or not.
+    @Test(arguments: [("र", "राजनीति"), ("र", "क्रिकेट समाचार"), ("💻", "👩‍💻 Dev blog"), ("ガイド", "東京ガイド"), ("보고서", "보고서.pdf")])
+    func joinedCharacters(query: String, title: String) {
+        #expect(found(query, in: [title]) == [title])
+        #expect(found(query, in: [title.decomposedStringWithCanonicalMapping]).count == 1)
+        #expect(found(query.decomposedStringWithCanonicalMapping, in: [title]).count == 1)
+        let address = "https://a.example/" + title.decomposedStringWithCanonicalMapping.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        #expect(TabSearch(recent: [], open: [OpenTab(title: "", url: address)]).matches(query).count == 1)
+    }
+
+    @Test(arguments: [("what's", "What’s new"), ("what’s", "What's new"), ("l'equipe", "L’Équipe"), ("wi-fi", "WiFi settings"),
+                      ("e-mail", "Email settings"), ("needle", String(repeating: "word ", count: 110) + "needle")])
+    func punctuation(query: String, title: String) {
+        #expect(found(query, in: ["Weather", title]) == [title])
+    }
+
+    /// Half of all sites end in com; and initials in the middle of a headline can be chance.
+    @Test func whatIsHardlyMeant() {
+        let pages = [OpenTab(title: "Flights", url: "https://www.flights.net/"), OpenTab(title: "Netflix", url: "https://www.netflix.com/"),
+                     OpenTab(title: "Commits", url: "https://code.example/"), OpenTab(title: "Server", url: "http://127.0.0.1:8080/")]
+        let search = TabSearch(recent: [], open: pages)
+        #expect(search.matches("net").map(\.title) == ["Netflix", "Flights"])
+        #expect(search.matches("com").map(\.title) == ["Commits", "Netflix"])
+        #expect(search.matches("netflix.com").count == 1 && search.matches("8080").count == 1)
+        let headline = "The New York Times - Breaking News, US News"
+        #expect(found("ytb", in: [headline, "YouTube"]) == ["YouTube", headline])
+        #expect(found("ytb", in: [headline]) == [headline])
+    }
+
+    /// Hundreds of tabs with long titles and addresses, on every key.
+    @Test func quickEnough() {
+        let pages = (0..<500).map { OpenTab(title: "Page \($0) " + String(repeating: "about SomeThing long ", count: 8),
+                                           url: "https://site\($0).example.com/" + String(repeating: "a9f/", count: 90)) }
+        let clock = ContinuousClock()
+        var search = TabSearch(recent: [])
+        let start = clock.measure { search = TabSearch(recent: [], open: pages) }
+        let key = clock.measure { #expect(search.matches("smoething lnog").count == 500) }
+        print("500 tabs: ready in \(start), a key takes \(key)")
+        #expect(start < .seconds(1) && key < .seconds(1))
+    }
+
     /// A recent tab that has moved, one whose title is new, and one that's gone.
     @Test func safariKnowsBest() {
         let recent = [tab(1, "Old title", "https://mail.example.com/", at: 1), tab(2, "Swift", "https://www.example.org/swift?q=1", at: 0),

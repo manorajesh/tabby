@@ -12,19 +12,14 @@ nonisolated struct TabSearch {
     private(set) var tabs: [TabInfo]
     /// The tab in front as the search began.
     let current: Int?
-    /// What's searched for each tab: its title and address, as `plain` text.
-    private let texts: [String]
+    /// What's searched for each tab: its title and address.
+    private let texts: [SearchText]
 
     /// Without Safari's list (no Safari control, or no answer), only the `recent` tabs are searched.
     init(recent: [TabInfo], open: [OpenTab]? = nil) {
         tabs = open.map { Self.merge(recent: recent, open: $0) } ?? recent
         current = recent.first?.id
-        texts = tabs.map { tab in
-            var address = tab.url.prefix(500)   // a page can be its own, endless address (data:)
-            // Every address has these, so they'd match any "t" or "w".
-            for start in ["https://", "http://", "www."] where address.hasPrefix(start) { address.removeFirst(start.count) }
-            return Self.plain(tab.title + "\n" + (address.removingPercentEncoding ?? String(address)))
-        }
+        texts = tabs.map { SearchText(title: $0.title, url: $0.url) }
     }
 
     /// Safari's titles and addresses are the latest, and its list has every tab, but no ids or
@@ -63,10 +58,29 @@ nonisolated struct TabSearch {
         }
     }
 
-    /// The tabs whose title or address has every word of `query`, in any order; all of them without one.
+    /// The tabs that have every word of `query` in their title or address, in any order: those it
+    /// fits best first, equally good ones in the order of `tabs`; all of them without a word.
+    /// If none has the words as typed, other than somewhere in the rest of an address, those they may
+    /// have been meant for count too.
     func matches(_ query: String) -> [TabInfo] {
-        let words = Self.plain(query).split(whereSeparator: \.isWhitespace)
-        return zip(tabs, texts).filter { _, text in words.allSatisfy(text.contains) }.map(\.0)
+        let words = SearchText.plain(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return tabs }
+        /// A tab is as good as the word that fits it worst.
+        func rank(_ quality: (SearchText, String) -> MatchQuality?) -> [(place: Int, quality: MatchQuality)] {
+            texts.enumerated().compactMap { place, text in
+                var worst = MatchQuality.start
+                for word in words {
+                    guard let quality = quality(text, word) else { return nil }
+                    worst = max(worst, quality)
+                }
+                return (place, worst)
+            }
+        }
+        var found = rank { $0.quality(of: $1) }
+        if !found.contains(where: { $0.quality <= .inside }) {
+            found = rank { $0.quality(of: $1) ?? $0.guess($1) }
+        }
+        return found.sorted { ($0.quality, $0.place) < ($1.quality, $1.place) }.map { tabs[$0.place] }
     }
 
     /// The match selected while typing: the first one, but not the tab in front if there's another.
@@ -79,10 +93,5 @@ nonisolated struct TabSearch {
             guard let tab = byID[tabs[i].id] else { continue }
             (tabs[i].icon, tabs[i].audible, tabs[i].muted) = (tab.icon, tab.audible, tab.muted)
         }
-    }
-
-    /// Without case, accents or full-width forms.
-    private static func plain(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
     }
 }

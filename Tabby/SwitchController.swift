@@ -259,8 +259,8 @@ final class SwitchController {
             let open = await bridge.openTabs()
             guard !Task.isCancelled, let s = session, s.search != nil else { return }
             if let open { session?.search = TabSearch(recent: recent, open: open) }
-            // The tab in front was selected only if no other recent one matched; now one may.
-            showMatches(typed: !s.query.isEmpty && s.isInFront)
+            // A selection the user hasn't moved goes to the best match of the whole list.
+            showMatches(typed: !s.query.isEmpty && s.selected == s.search?.best(of: s.context.tabs))
         }
     }
 
@@ -277,7 +277,10 @@ final class SwitchController {
         let shown = overlay.showMatches(matches, of: search.tabs.count, profile: s.context.profile, selected: s.selected,
                                         over: frame, store: store)
         s.context.tabs = Array(matches.prefix(shown))
-        s.selected = min(s.selected, max(0, shown - 1))
+        if s.selected >= shown {   // its tab is among those there's no room for
+            s.selected = search.best(of: s.context.tabs)
+            overlay.select(s.selected)
+        }
         session = s
         if typed { overlay.announceSelection() }
     }

@@ -85,8 +85,15 @@ final class SearchField: NSPanel, NSTextFieldDelegate {
         (field.currentEditor() as? NSTextView)?.insertionPointColor = ink
         let height = field.intrinsicContentSize.height
         setFrame(NSRect(x: frame.minX, y: frame.midY - height / 2, width: frame.width, height: height), display: true)
-        alphaValue = 1
+        isPlaced = true
+        showIfPlaced()
     }
+
+    /// Set while the switcher moves its own picture of the field. Typing goes on.
+    var isHiddenWhileMoving = false { didSet { showIfPlaced() } }
+    private var isPlaced = false
+
+    private func showIfPlaced() { alphaValue = isPlaced && !isHiddenWhileMoving ? 1 : 0 }
 
     func end() {
         (onType, onKey, onLeave) = (nil, nil, nil)
