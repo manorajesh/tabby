@@ -449,7 +449,7 @@ final class OverlayPanel: NSPanel {
     }
 
     /// Brings the cards up to date. A picture that has just arrived fades in; `muting`, the
-    /// speaker's slash is drawn.
+    /// speaker changes places with the crossed-out one.
     func refresh(tabs: [TabInfo], profile: String, store: TabStore, muting: Bool = false) {
         guard isShown else { return }
         var cards = model.cards
@@ -912,12 +912,17 @@ struct CardView: View, Equatable {
                     .geometryGroup()
                 // Playing sound, or muted: a speaker at the end of the title, as in Safari's tab bar.
                 if card.muted || card.audible {
-                    Image(systemName: card.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: m.iconSize * 0.85))
-                        .foregroundStyle(ink.opacity(strong ? 1 : 0.7))
-                        .contentTransition(.symbolEffect(.replace.magic(fallback: .replace), options: .speed(2)))
-                        // As wide either way, so the title stays as it is.
-                        .frame(width: m.iconSize * 1.2, alignment: .leading)
+                    // Two icons that swap, not one that changes: for that SwiftUI takes 130 MB of
+                    // graphics memory until the switcher closes.
+                    ZStack(alignment: .leading) {
+                        Image(systemName: card.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .id(card.muted)
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
+                    .font(.system(size: m.iconSize * 0.85))
+                    .foregroundStyle(ink.opacity(strong ? 1 : 0.7))
+                    // As wide either way, so the title stays as it is.
+                    .frame(width: m.iconSize * 1.2, alignment: .leading)
                 }
             }
             .padding(.leading, 2)
