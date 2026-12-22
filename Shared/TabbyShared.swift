@@ -75,6 +75,9 @@ nonisolated struct TabInfo: Codable, Equatable {
     var muted: Bool? = nil
     /// Pinned in Safari, which doesn't let it be closed.
     var pinned: Bool? = nil
+    /// Found by searching in another window than the one in front: that window, by Safari's own id.
+    /// Only in memory; the extension never sends it.
+    var otherWindow: Int? = nil
 }
 
 /// Most-recently-used tabs of one Safari window; `tabs[0]` is the active tab.

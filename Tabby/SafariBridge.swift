@@ -253,7 +253,9 @@ final class SafariBridge {
             return
         }
         Task.immediate {
-            if tab.index >= 0, !tab.url.isEmpty, await events.switchTo(index: tab.index + 1, url: tab.url) {
+            if let window = tab.otherWindow {
+                if await !events.switchTo(index: tab.index + 1, url: tab.url, inWindow: window) { NSSound.beep() }
+            } else if tab.index >= 0, !tab.url.isEmpty, await events.switchTo(index: tab.index + 1, url: tab.url) {
                 logSwitch(since: start)
             } else if tab.id < 0 {
                 // Found by searching: the extension doesn't know it, but it may only have moved.
@@ -410,10 +412,16 @@ final class SafariBridge {
         }
     }
 
-    /// Every tab of Safari's front window, for the switcher's search; nil without Safari control.
+    /// The tabs of Safari's front window, for the switcher's search; nil without Safari control.
     func openTabs() async -> [OpenTab]? {
         guard automationAllowed == true else { return nil }
         return await events.openTabs()
+    }
+
+    /// Every window with its tabs, for the same.
+    func openWindows() async -> [OpenWindow]? {
+        guard automationAllowed == true else { return nil }
+        return await events.openWindows()
     }
 
     /// Asks the extension to refresh the current tab's thumbnail.

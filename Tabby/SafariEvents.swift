@@ -41,8 +41,39 @@ actor SafariEvents {
     func openTabs() -> [OpenTab]? {
         let tabs = Self.allTabs(of: Self.frontWindow)
         guard !Task.isCancelled, let titles = every("pnam", of: tabs),
-              !Task.isCancelled, let urls = every("pURL", of: tabs), !urls.isEmpty, titles.count == urls.count else { return nil }
-        return zip(titles, urls).map { OpenTab(title: Self.text($0), url: Self.text($1)) }
+              !Task.isCancelled, let urls = every("pURL", of: tabs), !urls.isEmpty else { return nil }
+        return Self.tabs(titles, urls)
+    }
+
+    /// The windows on screen or in the Dock with all their tabs, front to back, in five round trips
+    /// however many there are; nil if Safari couldn't be asked, or something changed in between.
+    func openWindows() -> [OpenWindow]? {
+        let tabs = Self.allTabs(of: Self.allWindows)
+        guard !Task.isCancelled, let ids = every("ID  "), let visible = every("pvis"), let inDock = every("pmnd"), !Task.isCancelled,
+              let titles = every("pnam", of: tabs), !Task.isCancelled, let urls = every("pURL", of: tabs),
+              !ids.isEmpty, [visible.count, inDock.count, titles.count, urls.count].allSatisfy({ $0 == ids.count }) else { return nil }
+        var windows: [OpenWindow] = []
+        for i in ids.indices where visible[i].booleanValue || inDock[i].booleanValue {
+            guard let tabs = Self.tabs(Self.items(titles[i]), Self.items(urls[i])) else { return nil }
+            windows.append(OpenWindow(id: Int(ids[i].int32Value), tabs: tabs))
+        }
+        return windows
+    }
+
+    private static func tabs(_ titles: [NSAppleEventDescriptor], _ urls: [NSAppleEventDescriptor]) -> [OpenTab]? {
+        guard titles.count == urls.count else { return nil }
+        return zip(titles, urls).map { OpenTab(title: text($0), url: text($1)) }
+    }
+
+    /// Makes a tab of another window current, as `switchTo(index:url:)` does, or the first one there
+    /// that shows `url` if it has moved, and brings that window to the front.
+    func switchTo(index: Int, url: String, inWindow id: Int) -> Bool {
+        let window = Self.window(id), current = Self.property("cTab", of: window)
+        let shows = ("pURL", NSAppleEventDescriptor(string: url))
+        guard perform(Self.set(current, to: Self.tab(where: [("pidx", NSAppleEventDescriptor(int32: Int32(index))), shows], in: window)))
+                || perform(Self.set(current, to: Self.tab(where: [shows], in: window))) else { return false }
+        set("pmnd", of: id, to: NSAppleEventDescriptor(boolean: false))
+        return setIndex(id, 1)
     }
 
     /// Closes the tab at `index` (1-based) only if it still shows `url`.
@@ -155,7 +186,11 @@ actor SafariEvents {
         if let error = list.paramDescriptor(forKeyword: keyErrorNumber)?.int32Value {
             return error == Int32(errAENoSuchObject) ? [] : nil
         }
-        return (0..<list.numberOfItems).compactMap { list.atIndex($0 + 1) }
+        return Self.items(list)
+    }
+
+    private static func items(_ list: NSAppleEventDescriptor) -> [NSAppleEventDescriptor] {
+        (0..<list.numberOfItems).compactMap { list.atIndex($0 + 1) }
     }
 
     @discardableResult

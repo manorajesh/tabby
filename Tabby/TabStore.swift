@@ -522,6 +522,13 @@ final class TabStore {
         profiles[profile]?.windows.first(where: { $0.id == windowId })?.tabs
     }
 
+    /// The profile's other windows, for a search; none from a private window, and no private ones.
+    func otherWindows(profile: String, than windowId: Int) -> [WindowState] {
+        guard let windows = profiles[profile]?.windows, let front = windows.first(where: { $0.id == windowId }),
+              front.isPrivate != true else { return [] }
+        return windows.filter { $0.id != windowId && $0.isPrivate != true }
+    }
+
     /// Optimistically drops a tab closed from the switcher, until the extension's update arrives.
     func markClosed(profile: String, windowId: Int, tabID: Int) {
         guard var state = profiles[profile],

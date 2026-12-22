@@ -6,8 +6,15 @@ nonisolated struct OpenTab: Equatable, Sendable {
     let url: String
 }
 
+/// A Safari window with all its tabs, by Safari's own id.
+nonisolated struct OpenWindow: Equatable, Sendable {
+    let id: Int
+    let tabs: [OpenTab]
+}
+
 /// Every open tab of a window, for the switcher's search: the recent ones first, most recent first,
-/// then the others in Safari's order. Held only while the search is up.
+/// then the others in Safari's order, then those of the profile's other windows. Held only while the
+/// search is up.
 nonisolated struct TabSearch {
     private(set) var tabs: [TabInfo]
     /// The tab in front as the search began.
@@ -16,8 +23,9 @@ nonisolated struct TabSearch {
     private let texts: [SearchText]
 
     /// Without Safari's list (no Safari control, or no answer), only the `recent` tabs are searched.
-    init(recent: [TabInfo], open: [OpenTab]? = nil) {
-        tabs = open.map { Self.merge(recent: recent, open: $0) } ?? recent
+    /// `others` are the tabs of other windows (see `inOtherWindows`).
+    init(recent: [TabInfo], open: [OpenTab]? = nil, others: [TabInfo] = []) {
+        tabs = (open.map { Self.merge(recent: recent, open: $0) } ?? recent) + others
         current = recent.first?.id
         texts = tabs.map { SearchText(title: $0.title, url: $0.url) }
     }
@@ -55,6 +63,34 @@ nonisolated struct TabSearch {
         return known + open.indices.filter { !taken.contains($0) && !open[$0].url.isEmpty }.map { place in
             TabInfo(id: -1 - place, title: open[place].title, url: open[place].url, index: place,
                     icon: Settings.site(of: open[place].url).flatMap { icons[$0] })
+        }
+    }
+
+    /// The tabs of the `windows` behind the first one that are the profile's `known` ones. Safari
+    /// doesn't say whose a window is, nor whether it's private: it's taken for the known one whose
+    /// recent tabs it has, each in its place. Not if two could be the same one: the other may be private.
+    static func inOtherWindows(_ windows: [OpenWindow], known: [WindowState]) -> [TabInfo] {
+        var found: [Int: WindowState] = [:]
+        for state in known {
+            let recent = state.tabs.filter { !$0.url.isEmpty }
+            guard state.isPrivate != true, !recent.isEmpty else { continue }
+            let same = windows.indices.filter { i in
+                recent.allSatisfy { windows[i].tabs.indices.contains($0.index) && windows[i].tabs[$0.index].url == $0.url }
+            }
+            guard same.count == 1, same[0] > 0, found[same[0]] == nil else { continue }
+            found[same[0]] = state
+        }
+        var ids = -1 - (windows.first?.tabs.count ?? 0)   // below those of the window in front
+        return windows.indices.flatMap { i -> [TabInfo] in
+            guard let state = found[i] else { return [] }
+            // Pinned tabs are at the start of every window: found once is enough.
+            let shared = zip(windows[0].tabs, windows[i].tabs).prefix { $0 == $1 }.count
+            return merge(recent: state.tabs, open: windows[i].tabs).filter { $0.index >= shared }.map { tab in
+                var tab = tab
+                tab.otherWindow = windows[i].id
+                if tab.id < 0 { tab.id = ids; ids -= 1 }
+                return tab
+            }
         }
     }
 

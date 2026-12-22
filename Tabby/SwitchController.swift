@@ -11,7 +11,7 @@ import AppKit
 /// - Control released or Return: switch to the selection. Esc: cancel.
 /// - W: close the selected tab, as Q quits the selected app in the app switcher. Not a pinned one.
 /// - M: mute or unmute the selected tab.
-/// - /: search every open tab of the window. The switcher then stays up without Control, W and M
+/// - /: search every open tab of the window and of the profile's other ones. The switcher then stays up without Control, W and M
 ///   are letters like any other, and clicking elsewhere or leaving Safari cancels as Esc does.
 final class SwitchController {
     struct Session {
@@ -246,7 +246,7 @@ final class SwitchController {
 
     // MARK: Search
 
-    /// Turns the switcher into a search of every open tab of the window. Safari is asked for them
+    /// Turns the switcher into a search of every open tab. From a private window, only its own. Safari is asked for them
     /// now, and they're forgotten as the search ends; without Safari control, or an answer, it
     /// searches the recent ones.
     private func startSearch() {
@@ -261,10 +261,16 @@ final class SwitchController {
         let work = DispatchWorkItem { [weak self] in self?.showMatches() }
         pendingShow = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        let others = store.otherWindows(profile: s.context.profile, than: s.context.windowId)
         listing = Task.immediate {
-            let open = await bridge.openTabs()
+            let windows = others.isEmpty ? nil : await bridge.openWindows()
+            var open = windows?.first?.tabs
+            if open == nil { open = await bridge.openTabs() }
             guard !Task.isCancelled, let s = session, s.search != nil else { return }
-            if let open { session?.search = TabSearch(recent: recent, open: open) }
+            if let open {
+                session?.search = TabSearch(recent: recent, open: open,
+                                            others: TabSearch.inOtherWindows(windows ?? [], known: others))
+            }
             // A selection the user hasn't moved goes to the best match of the whole list.
             showMatches(typed: !s.query.isEmpty && s.selected == s.search?.best(of: s.context.tabs))
         }
