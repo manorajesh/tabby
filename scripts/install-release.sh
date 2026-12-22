@@ -45,7 +45,12 @@ if [[ "$DEST" == /Applications/tabby.app ]]; then
   # shows its hidden windows, and a plain kill is a crash the agent relaunches from the old copy).
   AGENT=gui/$(id -u)/dev.mano.tabby.agent
   if launchctl print "$AGENT" >/dev/null 2>&1; then AGENT_LOADED=1; else AGENT_LOADED=0; fi
-  if (( ! AGENT_LOADED )); then pkill -x tabby 2>/dev/null && sleep 0.5 || true; fi
+  # A copy opened by hand would go on running, and the new one leave again on finding it.
+  AGENT_PID=$(launchctl print "$AGENT" 2>/dev/null | awk '$1 == "pid" { print $3 }' || true)
+  for pid in $(pgrep -U "$(id -u)" -x tabby || true); do
+    [[ "$pid" == "$AGENT_PID" ]] || kill "$pid" 2>/dev/null || true
+  done
+  sleep 0.5
 fi
 rm -rf "$DEST"
 ditto "$APP" "$DEST"

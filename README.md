@@ -32,7 +32,7 @@
   an app in the macOS app switcher. You can also point at a tab, or click it. While the switcher is up,
   tabby briefly turns off Mission Control's Control-arrow shortcuts so the arrows reach it.
   A tab playing sound shows a speaker after its title; press M to mute or unmute the selected tab.
-  Stay on a tab for a moment and its full title and site appear under the cards.
+  Stay on a tab for a moment, or search, and its full title and site appear under the cards.
   With VoiceOver on, tabby reads each tab as you move to it.
 - **Press /** with the switcher up to search every open tab of the window, not only the recent ones, by
   title and address. Let go of Control and type: the order of words, capitals and accents don't matter,
@@ -53,8 +53,9 @@
   Tracking codes such as `utm_source`, `fbclid` and `gclid` are left out of the copy, and the rest of
   the address stays as it is; to copy it whole, turn off Settings → **Copy Links Without Tracking**.
 - **Shortcuts and Spotlight** have two actions: Switch to Safari Profile, and Copy Current Safari
-  Link (as Markdown too). They need tabby and Safari to be open, and Safari control. If tabby isn't
-  running, the first try may only open it: run the action again.
+  Link (as Markdown too). They need tabby and Safari to be open, and Safari control; switching
+  profiles also needs **Profile Shortcuts** on. If tabby isn't running, the first try may only open
+  it: run the action again.
 - Each window starts with its active tab. New foreground tabs go first. Background tabs go just
   behind the current tab, newest first. After Safari reopens, the tabs you used
   last follow the ones you have visited since; other tabs already open join when selected.
@@ -165,7 +166,7 @@ Builds from `install.sh`, Xcode or CI are dev builds:
 - The menu shows the branch and commit, with `-dirty` for uncommitted changes.
 - They don't check for updates by themselves.
 
-Only `scripts/package.sh` makes release builds.
+Only `scripts/package.sh` makes release builds, and `scripts/release.sh` publishes one.
 To go back to a published release, run `./scripts/install-release.sh`, or pass a version such as `1.12.0`.
 Releases before 1.11.0 can't be downloaded any more: other programs could attach a debugger to them.
 
@@ -181,6 +182,9 @@ xcodegen generate
 xcodebuild -scheme Tabby -configuration Debug -destination 'platform=macOS' -derivedDataPath build test
 node --test tests/*.test.js
 ```
+
+The tests build a copy of tabby of their own, which Safari may then use. Run `./scripts/install.sh` or
+`./scripts/install-release.sh` afterwards.
 
 ## How it works
 
