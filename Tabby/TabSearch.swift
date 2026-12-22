@@ -10,6 +10,8 @@ nonisolated struct OpenTab: Equatable, Sendable {
 nonisolated struct OpenWindow: Equatable, Sendable {
     let id: Int
     let tabs: [OpenTab]
+    /// On screen or in the Dock, not hidden.
+    var isShown = true
 }
 
 /// Every open tab of a window, for the switcher's search: the recent ones first, most recent first,
@@ -69,6 +71,7 @@ nonisolated struct TabSearch {
     /// The tabs of the `windows` behind the first one that are the profile's `known` ones. Safari
     /// doesn't say whose a window is, nor whether it's private: it's taken for the known one whose
     /// recent tabs it has, each in its place. Not if two could be the same one: the other may be private.
+    /// Hidden windows count for that, though their tabs aren't searched.
     static func inOtherWindows(_ windows: [OpenWindow], known: [WindowState]) -> [TabInfo] {
         var found: [Int: WindowState] = [:]
         for state in known {
@@ -77,7 +80,7 @@ nonisolated struct TabSearch {
             let same = windows.indices.filter { i in
                 recent.allSatisfy { windows[i].tabs.indices.contains($0.index) && windows[i].tabs[$0.index].url == $0.url }
             }
-            guard same.count == 1, same[0] > 0, found[same[0]] == nil else { continue }
+            guard same.count == 1, same[0] > 0, windows[same[0]].isShown, found[same[0]] == nil else { continue }
             found[same[0]] = state
         }
         var ids = -1 - (windows.first?.tabs.count ?? 0)   // below those of the window in front
@@ -85,7 +88,7 @@ nonisolated struct TabSearch {
             guard let state = found[i] else { return [] }
             // Pinned tabs are at the start of every window: found once is enough.
             let shared = zip(windows[0].tabs, windows[i].tabs).prefix { $0 == $1 }.count
-            return merge(recent: state.tabs, open: windows[i].tabs).filter { $0.index >= shared }.map { tab in
+            return merge(recent: state.tabs, open: windows[i].tabs).filter { $0.index >= shared && !$0.url.isEmpty }.map { tab in
                 var tab = tab
                 tab.otherWindow = windows[i].id
                 if tab.id < 0 { tab.id = ids; ids -= 1 }

@@ -45,7 +45,7 @@ actor SafariEvents {
         return Self.tabs(titles, urls)
     }
 
-    /// The windows on screen or in the Dock with all their tabs, front to back, in five round trips
+    /// Every window with all its tabs, front to back and the hidden ones last, in five round trips
     /// however many there are; nil if Safari couldn't be asked, or something changed in between.
     func openWindows() -> [OpenWindow]? {
         let tabs = Self.allTabs(of: Self.allWindows)
@@ -53,11 +53,13 @@ actor SafariEvents {
               let titles = every("pnam", of: tabs), !Task.isCancelled, let urls = every("pURL", of: tabs),
               !ids.isEmpty, [visible.count, inDock.count, titles.count, urls.count].allSatisfy({ $0 == ids.count }) else { return nil }
         var windows: [OpenWindow] = []
-        for i in ids.indices where visible[i].booleanValue || inDock[i].booleanValue {
+        for i in ids.indices {
             guard let tabs = Self.tabs(Self.items(titles[i]), Self.items(urls[i])) else { return nil }
-            windows.append(OpenWindow(id: Int(ids[i].int32Value), tabs: tabs))
+            windows.append(OpenWindow(id: Int(ids[i].int32Value), tabs: tabs,
+                                      isShown: visible[i].booleanValue || inDock[i].booleanValue))
         }
-        return windows
+        let shown = windows.filter(\.isShown)
+        return shown.isEmpty ? nil : shown + windows.filter { !$0.isShown }
     }
 
     private static func tabs(_ titles: [NSAppleEventDescriptor], _ urls: [NSAppleEventDescriptor]) -> [OpenTab]? {

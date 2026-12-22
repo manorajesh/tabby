@@ -622,18 +622,12 @@ async function seed() {
 async function refreshAudible() {
     try {
         const now = new Map((await browser.tabs.query({})).map((t) => [t.id, t]));
-        let changed = false;
         for (const t of tabs.values()) {
-            const audible = !!now.get(t.id)?.audible;
-            const muted = !!now.get(t.id)?.mutedInfo?.muted;
-            const pinned = !!now.get(t.id)?.pinned;
-            if (!!t.audible === audible && !!t.muted === muted && !!t.pinned === pinned) continue;
-            t.audible = audible;
-            t.muted = muted;
-            t.pinned = pinned;
-            if (inTop(t.id)) changed = true;
+            t.audible = !!now.get(t.id)?.audible;
+            t.muted = !!now.get(t.id)?.mutedInfo?.muted;
+            t.pinned = !!now.get(t.id)?.pinned;
         }
-        if (changed) flush();
+        flush();   // sends nothing if nothing has changed
     } catch { /* Safari without these */ }
 }
 

@@ -265,7 +265,7 @@ final class SwitchController {
         listing = Task.immediate {
             let windows = others.isEmpty ? nil : await bridge.openWindows()
             var open = windows?.first?.tabs
-            if open == nil { open = await bridge.openTabs() }
+            if open?.isEmpty != false { open = await bridge.openTabs() }
             guard !Task.isCancelled, let s = session, s.search != nil else { return }
             if let open {
                 session?.search = TabSearch(recent: recent, open: open,

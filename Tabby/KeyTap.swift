@@ -66,9 +66,20 @@ final class KeyTap {
         self.onAction = onAction
         installHandler()
         settingsObservation = Settings.observe { [weak self] _ in self?.updateRegistration() }
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(layoutChanged), name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil)
     }
 
     private var settingsObservation: NotificationCenter.ObservationToken?
+
+    /// C may be another key now. The switcher's letters are looked up each time it opens.
+    @objc private func layoutChanged() {
+        guard !copyLinkRefs.isEmpty else { return }
+        copyLinkRefs.forEach { UnregisterEventHotKey($0) }
+        copyLinkRefs = []
+        copyLinkDown = false
+        updateRegistration()
+    }
 
     var isActive: Bool { !tabRefs.isEmpty }
 

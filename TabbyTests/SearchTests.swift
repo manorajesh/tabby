@@ -131,6 +131,14 @@ struct TabSearchTests {
         #expect(Set(search.tabs.map(\.id)).count == 3)
     }
 
+    /// A Start Page has no address to switch to it by.
+    @Test func withoutAnAddress() {
+        let windows = [OpenWindow(id: 10, tabs: [OpenTab(title: "A", url: "https://a.example")]),
+                       OpenWindow(id: 11, tabs: [OpenTab(title: "", url: ""), OpenTab(title: "B", url: "https://b.example")])]
+        let known = WindowState(id: 2, tabs: [recent(5, "https://b.example", at: 1), TabInfo(id: 6, title: "", url: "", index: 0)])
+        #expect(TabSearch.inOtherWindows(windows, known: [known]).map(\.title) == ["B"])
+    }
+
     /// A pinned tab is in every window, and found once.
     @Test func pinnedTabs() {
         let pin = OpenTab(title: "Pinned", url: "https://pin.example")
@@ -148,6 +156,9 @@ struct TabSearchTests {
         let twins = [front, OpenWindow(id: 11, tabs: [page]), OpenWindow(id: 12, tabs: [page, OpenTab(title: "Secret", url: "https://secret.example")])]
         #expect(TabSearch.inOtherWindows(twins, known: [known]).isEmpty)
         #expect(TabSearch.inOtherWindows([twins[1], front], known: [known]).isEmpty)
+        // The known one is hidden, and another profile's has the same page.
+        #expect(TabSearch.inOtherWindows([front, twins[2], OpenWindow(id: 11, tabs: [page], isShown: false)], known: [known]).isEmpty)
+        #expect(TabSearch.inOtherWindows([front, OpenWindow(id: 11, tabs: [page], isShown: false)], known: [known]).isEmpty)
         #expect(TabSearch.inOtherWindows(Array(twins.prefix(2)), known: [WindowState(id: 2, tabs: known.tabs, isPrivate: true)]).isEmpty)
         #expect(TabSearch.inOtherWindows(Array(twins.prefix(2)), known: [WindowState(id: 2, tabs: [recent(5, "", at: 0)])]).isEmpty)
     }

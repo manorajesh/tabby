@@ -7,6 +7,7 @@ NOTES=${1:?Give the file with the release notes.}
 NOTES=${NOTES:A}
 cd "$(dirname "$0")/.."
 fail() { echo "$1 Nothing was published." >&2; exit 1; }
+[[ $# -eq 1 || ( $# -eq 2 && "$2" == --check ) ]] || fail "Usage: release.sh notes.md [--check]."
 
 [[ -s "$NOTES" ]] || fail "There are no release notes in $NOTES."
 VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\(.*\)"/\1/p' project.yml)
