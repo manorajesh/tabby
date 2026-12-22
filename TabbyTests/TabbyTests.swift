@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import IOSurface
 import Testing
 @testable import tabby
 
@@ -110,6 +111,31 @@ import Testing
         #expect(Glass.lightness(of: image(gray: 1)) == 1)
         let mid = Glass.lightness(of: image(gray: 0.55))
         #expect(mid > 0.4 && mid < 0.6)
+    }
+
+    /// A thumbnail's surface holds the picture as it was: size, pixels (top row first) and colours.
+    @Test func thumbnailSurface() throws {
+        let space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let ctx = try #require(CGContext(data: nil, width: 33, height: 20, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.setFillColor(CGColor(colorSpace: space, components: [1, 0, 0, 1])!)
+        ctx.fill(CGRect(x: 0, y: 0, width: 33, height: 20))
+        ctx.setFillColor(CGColor(colorSpace: space, components: [0, 0, 1, 1])!)
+        ctx.fill(CGRect(x: 0, y: 10, width: 33, height: 10))   // the top half
+        let image = try #require(ctx.makeImage())
+        let thumbnail = try #require(Thumbnail(image))
+        let surface = thumbnail.surface
+        #expect(surface.width == 33 && surface.height == 20)
+        #expect(thumbnail.lightness == Glass.lightness(of: image))
+        #expect(IOSurfaceCopyValue(surface, kIOSurfaceColorSpace) != nil)
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        func bgr(row: Int) -> [UInt8] {
+            let start = surface.baseAddress + row * surface.bytesPerRow + 32 * 4   // the last column
+            return (0..<3).map { start.load(fromByteOffset: $0, as: UInt8.self) }
+        }
+        #expect(bgr(row: 0) == [255, 0, 0])
+        #expect(bgr(row: 19) == [0, 0, 255])
     }
 
     @Test func mix() {

@@ -53,7 +53,7 @@
   the same way. To have it appear and disappear instantly, turn off Settings → **Animate Switcher**.
   It's always instant when Reduce Motion is on.
 
-tabby is a native menu bar app that uses about 20 MB of memory and no CPU while idle (see
+tabby is a native menu bar app that uses about 20 to 25 MB of memory and no CPU while idle (see
 [Performance](#performance)). It needs no Accessibility or Input Monitoring permission.
 
 ## Install
@@ -230,19 +230,20 @@ Nothing tabby learns about your tabs leaves your Mac. What it has access to, and
 
 ## Performance
 
-Measured on an M-series MacBook (macOS 27.3) with tabby 1.2.0, before Picture in Picture and
-profile shortcuts:
+Measured on an M-series MacBook (macOS 27.3): memory with tabby 1.12.0, except the script's, which
+like CPU is from 1.2.0, before Picture in Picture, profile shortcuts and hidden text:
 
 | | Memory | CPU at idle | CPU per tab switch |
 |---|---|---|---|
-| tabby (menu bar app) | 18 MB | 0%, a wakeup every few seconds | about 8 ms |
-| extension helper (writes thumbnails) | 5 MB | 0% | about 27 ms |
+| tabby (menu bar app) | 19 MB just started, 23 MB in use | 0%, a wakeup every few seconds | about 8 ms |
+| extension helper (writes thumbnails) | about 12 MB | 0% | about 27 ms |
 | extension script in Safari, per profile | about 12 MB | 0% | about 4 ms |
 
-- **Memory.** An empty menu bar app already takes about 11 MB, so tabby's own share is about 7 MB:
-  the switcher (built once so it opens instantly), thumbnails decoded at the size they're drawn, and
-  favicons. Thumbnails grow with the settings. At the defaults (5 tabs, 100%) each window holds about
-  1.5 MB; at 16 tabs and 160% it's about 12 MB. The switcher is empty while hidden.
+- **Memory.** An empty menu bar app already takes about 11 MB. The rest is mostly the switcher,
+  built once so it opens instantly, and thumbnails decoded at the size they're drawn: about 0.35 MB
+  per tab at 100%, more with a larger switcher. Each picture is in memory once, where the window
+  server draws from it directly. Before 1.12.0 it was there up to three times once the switcher had
+  been shown, and tabby took 31 MB in use.
 - **CPU.** The Control key is only
   watched while the switcher is open. Each tab switch costs about 40 ms of CPU across tabby's processes,
   mostly the helper shrinking Safari's screenshot into a thumbnail. Safari also spends roughly 20 ms

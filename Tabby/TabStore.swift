@@ -11,7 +11,7 @@ final class TabStore {
     }
 
     private(set) var profiles: [String: ProfileState] = [:]
-    private var thumbs: [String: (date: Date, image: CGImage)] = [:]
+    private var thumbs: [String: (date: Date, image: Thumbnail)] = [:]
     let favicons = FaviconCache()
     /// Opens the container's files; nil in tests, which hold their states in memory.
     private let vault: Vault?
@@ -214,13 +214,15 @@ final class TabStore {
         let names = wanted
         guard let vault else { return }
         decodeQueue.async { [weak self] in
-            var changes: [String: (date: Date, image: CGImage)?] = [:]
+            var changes: [String: (date: Date, image: Thumbnail)?] = [:]
             for name in names {
                 let url = dir.appending(path: name)
                 guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                 else { if known[name] != nil { changes[name] = .some(nil) }; continue }
                 if let cached = known[name], cached >= date { continue }
-                if let image = Self.decode(url, size: size, vault: vault) { changes[name] = (date, image) }
+                // Each picture's working memory goes before the next one is read.
+                let image = autoreleasepool { Self.decode(url, size: size, vault: vault).flatMap(Thumbnail.init) }
+                if let image { changes[name] = (date, image) }
             }
             guard !changes.isEmpty else { return }
             DispatchQueue.main.async { self?.apply(changes, size: size) }
@@ -237,7 +239,7 @@ final class TabStore {
     private var decodeSize: DecodeSize?
 
     /// Takes decoded thumbnails that are still wanted and newer than what's held.
-    private func apply(_ changes: [String: (date: Date, image: CGImage)?], size: DecodeSize) {
+    private func apply(_ changes: [String: (date: Date, image: Thumbnail)?], size: DecodeSize) {
         guard size == decodeSize else { return } // decoded for a switcher size that has since changed
         var changed = false
         for (name, change) in changes where wantedThumbs.contains(name) {
@@ -278,7 +280,7 @@ final class TabStore {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    func thumbnail(profile: String, tabID: Int) -> CGImage? {
+    func thumbnail(profile: String, tabID: Int) -> Thumbnail? {
         thumbs[Shared.thumbName(profile: profile, tabID: tabID)]?.image
     }
 
