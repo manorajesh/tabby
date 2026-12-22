@@ -4,6 +4,10 @@
 // Nothing runs until a video plays with sound or the page is hidden.
 "use strict";
 (() => {
+    // Turning the setting on puts the script in pages already open: once is enough.
+    if (globalThis.tabbyPiP === true) return;
+    globalThis.tabbyPiP = true;
+
     let moved = null;      // the video tabby put into Picture in Picture
     let leaving = false;   // the page is being closed or navigated away from
 
@@ -23,7 +27,8 @@
     }
 
     // tabby's setting and whether Safari has the tab muted, asked once a video plays with sound,
-    // so the switch itself never waits. tabby tells the page when either changes.
+    // so the switch itself never waits. tabby tells the page when the tab's sound or a "no" changes;
+    // a "yes" is asked about again as the page is hidden.
     let allowed = null;
     async function ask() {
         try { allowed = !!(await browser.runtime.sendMessage({ type: "pip" }))?.pip; } catch { allowed = null; }

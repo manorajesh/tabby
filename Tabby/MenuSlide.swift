@@ -16,7 +16,8 @@ final class MenuSlide {
     /// The section's rows. Set before each slide, while the section is closed.
     var items: [NSMenuItem] = []
 
-    /// The menu window's frame with the section open, and its height with it closed.
+    /// The menu window's frame with the section open, and its height with it closed, as of the last
+    /// time it opened: it can open at once and then close by sliding.
     private var openFrame: NSRect = .zero
     private var closedHeight: CGFloat = 0
     private var slide: (from: CGFloat, to: CGFloat, start: CFTimeInterval?, duration: CFTimeInterval)?
@@ -40,22 +41,22 @@ final class MenuSlide {
     }
 
     func setExpanded(_ expanded: Bool) {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+        guard MenuMetrics.animates,
               let window = anchor.window, anchor.enclosingScrollView != nil else {
-            return jump(to: expanded, reason: "reduce motion or no menu window")
+            return jump(to: expanded, reason: "animations off or no menu window")
         }
         if expanded, !isInMenu {
             // Add the rows at once, then put the window back to where it was to slide from there.
-            closedHeight = window.frame.height
             setInMenu(true)
-            openFrame = window.frame
             guard openFrame.height > closedHeight, let captured = captureRows() else {
                 return jump(to: true, reason: "menu rows not as expected")
             }
             rows = captured
             guard setHeight(closedHeight) else { return jump(to: true, reason: "menu window refused its height") }
         } else if rows == nil {
-            guard let captured = captureRows() else { return jump(to: expanded, reason: "menu rows not as expected") }
+            guard openFrame.height > closedHeight, let captured = captureRows() else {
+                return jump(to: expanded, reason: "menu rows not as expected")
+            }
             rows = captured
         }
         // Mid-slide, turn around from wherever the edge is.
@@ -122,7 +123,9 @@ final class MenuSlide {
         if shown, let i = all.firstIndex(where: { $0.view === anchor }) {
             all.insert(contentsOf: items, at: i + 1)
         }
+        if shown { closedHeight = anchor.window?.frame.height ?? 0 }
         menu.items = all
+        if shown { openFrame = anchor.window?.frame ?? .zero }
     }
 
     /// The menu draws its items as rows of a table, one per visible item; finds the rows for the

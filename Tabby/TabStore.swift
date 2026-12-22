@@ -1,5 +1,47 @@
 import AppKit
+import CryptoKit
 import ImageIO
+
+/// What tabby keeps of a profile's tabs once Safari quits, so that Control-Tab still knows the ones
+/// used last when Safari opens them again: no addresses, only hashes of them that mean nothing
+/// without this random salt. The extension compares them with the tabs that are back.
+nonisolated struct RecentTabs: Codable, Equatable {
+    static let limit = 16
+    static let lifetime: TimeInterval = 7 * 24 * 3600
+
+    /// When Safari quit, or if tabby wasn't there, when the profile last reported. In milliseconds,
+    /// as the extension has them.
+    var date: Double
+    var salt: String
+    /// Most recent first.
+    var tabs: [String]
+
+    /// The tabs of `state`'s windows, a private one's never: each window's latest first, starting
+    /// with the window `focused`, then each one's second latest and so on, so every window gets its
+    /// most recent ones back. nil if there are none.
+    init?(of state: ProfileState, focused: Int?, salt: String = Self.newSalt()) {
+        let windows = state.windows.filter { $0.id >= 0 && $0.isPrivate != true }
+        let lists = (windows.filter { $0.id == focused } + windows.filter { $0.id != focused })
+            .map { $0.tabs.map(\.url).filter { !$0.isEmpty } }
+        let longest = lists.map(\.count).max() ?? 0
+        let urls = (0..<longest).flatMap { rank in lists.compactMap { rank < $0.count ? $0[rank] : nil } }
+        guard !urls.isEmpty else { return nil }
+        date = state.updatedAt
+        self.salt = salt
+        tabs = urls.prefix(Self.limit).map { Self.hash($0, salt: salt) }
+    }
+
+    static func newSalt() -> String {
+        SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }.base64EncodedString()
+    }
+
+    /// As background.js computes it.
+    static func hash(_ url: String, salt: String) -> String {
+        SHA256.hash(data: Data((salt + url).utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    var isExpired: Bool { Date().timeIntervalSince1970 - date / 1000 > Self.lifetime }
+}
 
 /// Holds what the extension last wrote to the shared container: per-profile MRU lists and
 /// decoded thumbnails, so the overlay never touches disk while a key is held.
@@ -11,7 +53,7 @@ final class TabStore {
     }
 
     private(set) var profiles: [String: ProfileState] = [:]
-    private var thumbs: [String: (date: Date, image: Thumbnail)] = [:]
+    private var thumbs: [String: Picture] = [:]
     let favicons = FaviconCache()
     /// Opens the container's files; nil in tests, which hold their states in memory.
     private let vault: Vault?
@@ -55,34 +97,74 @@ final class TabStore {
                     guard let self else { return }
                     // Pictures taken under the old settings go: all of them, or the ones showing text.
                     let kept = Settings.thumbnails ? Settings.hideThumbnailText : nil
-                    if kept != self.thumbnailsKept { self.deleteThumbnails() }
+                    if kept != self.thumbnailsKept {
+                        self.deleteThumbnails()
+                        self.thumbs.removeAll()
+                    }
                     self.thumbnailsKept = kept
-                    self.thumbs.removeAll()
                     self.reloadThumbs()
                 }
             }
             self?.settingsWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
         }
+        // A display with more pixels needs larger pictures. This is also posted when nothing that
+        // matters here has changed.
+        screensObservation = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.decodeSize != .current else { return }
+                self.reloadThumbs()
+            }
+        }
         favicons.onLoad = { [weak self] in self?.onChange?() }
-        reloadState()
+        // Safari quit while tabby wasn't running.
+        let start = Self.safariStart()
+        if start == .infinity { deleteThumbnails() }
+        readRecent()
+        reloadState(since: start)
     }
 
     /// Whether the thumbnails on disk were taken with their text hidden; nil with thumbnails off.
     private var thumbnailsKept: Bool? = Settings.thumbnails ? Settings.hideThumbnailText : nil
     private var settingsWork: DispatchWorkItem?
     private var settingsObservation: NotificationCenter.ObservationToken?
+    private var screensObservation: (any NSObjectProtocol)?
 
     /// A store holding `states`, without watching the shared container: for tests.
-    init(states: [ProfileState]) {
+    init(states: [ProfileState], since start: Double = 0) {
         vault = nil
-        update(states)
+        update(states, since: start)
     }
 
-    /// For tests: what the extension reports next.
-    func update(_ states: [ProfileState]) {
-        profiles = Dictionary(states.map { ($0.profile, $0) }) { a, _ in a }
+    /// For tests: what the extension reports next, to a Safari that started at `start`.
+    func update(_ states: [ProfileState], since start: Double = 0) {
+        let current = states.map { Self.current($0, since: start) }
+        take(Dictionary(current.map { ($0.profile, $0) }) { a, _ in a },
+             ended: zip(states, current).filter { $0 != $1 }.map(\.0), since: start)
+    }
+
+    private func take(_ loaded: [String: ProfileState], ended: [ProfileState], since start: Double) {
+        noteClosing(loaded, ended: ended, since: start)
+        profiles = loaded
         noteFocus()
+        checkRecent()
+    }
+
+    /// When the running Safari started, in the extension's milliseconds: a state from before that
+    /// is another session's. Past everything if Safari isn't running; 0 if macOS doesn't say when.
+    private static func safariStart() -> Double {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: SafariBridge.bundleID)
+        return running.isEmpty ? .infinity : SafariBridge.safariStart
+    }
+
+    /// `state` without its windows if it's from an earlier Safari session: those tabs are gone, and
+    /// Safari gives their ids to others. What it says about the profile still holds.
+    nonisolated static func current(_ state: ProfileState, since start: Double) -> ProfileState {
+        guard state.updatedAt < start else { return state }
+        var state = state
+        state.windows = []
+        return state
     }
 
     /// The window each profile last reported as focused, and when. Safari reports no focused
@@ -99,63 +181,154 @@ final class TabStore {
         }
     }
 
+    /// Whether the extension has ever reported. It has even if Safari reopened a moment ago and no
+    /// profile has any windows yet: the extension isn't missing, its first report is on the way.
     var hasState: Bool { !profiles.isEmpty }
 
     // MARK: Loading
 
-    func reloadState() {
-        guard let dir = Shared.stateDir,
+    /// While Safari runs, what the extension reports is this session's, whatever the clock says:
+    /// dates are compared only as tabby opens, for a Safari that quit without it.
+    func reloadState() { reloadState(since: Self.safariStart() == .infinity ? .infinity : 0) }
+
+    private func reloadState(since start: Double) {
+        guard let dir = Shared.stateDir, let vault,
               let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         else { return }
-        let decoder = JSONDecoder()
-        var loaded: [String: ProfileState] = [:]
         var wrongKey = false
-        for file in files where file.pathExtension == "json" {
-            if let data = vault?.read(file, old: true, unopenable: { wrongKey = true }),
-               let state = try? decoder.decode(ProfileState.self, from: data) {
-                loaded[state.profile] = state
-            }
-        }
+        let (loaded, ended, last) = Self.states(in: files, vault: vault, since: start) { wrongKey = true }
         if wrongKey {
             log.error("a state file was sealed to another key")
             onNeedKey?()
         }
-        profiles = loaded
-        noteFocus()
+        for profile in ended { deleteThumbnails(of: profile) }
+        take(loaded, ended: last, since: start)
         favicons.load(for: loaded.values.flatMap { $0.windows.flatMap(\.tabs) })
         reloadThumbs()
     }
 
-    /// Safari has quit: no picture of a page outlives the session it was taken in, and private
-    /// windows' tabs leave the files the extension wrote.
+    /// Reads the profiles' state files. One from before the running Safari started is emptied of
+    /// its windows, on disk too, so no list of tabs outlives its session; those profiles are in
+    /// `ended`, and what they were in `last`. The rest of the file stays: profiles keep their names
+    /// and shortcuts by it.
+    static func states(in files: [URL], vault: Vault, since start: Double,
+                       unopenable: (() -> Void)? = nil)
+        -> (states: [String: ProfileState], ended: [String], last: [ProfileState]) {
+        var states: [String: ProfileState] = [:], ended: [String] = [], last: [ProfileState] = []
+        for file in files where file.pathExtension == "json" {
+            guard let data = vault.read(file, old: true, unopenable: unopenable),
+                  let read = try? JSONDecoder().decode(ProfileState.self, from: data) else { continue }
+            let state = current(read, since: start)
+            states[state.profile] = state
+            guard state != read else { continue }
+            ended.append(state.profile)
+            last.append(read)
+            guard let sealed = (try? JSONEncoder().encode(state)).flatMap({ vault.seal($0, for: file) }) else { continue }
+            do { try sealed.write(to: file, options: .atomic) } catch {
+                log.error("ended session: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return (states, ended, last)
+    }
+
+    // MARK: The last session's tabs
+
+    /// Each profile's tabs when Safari last quit, until the profile's extension has them again.
+    private(set) var recent: [String: RecentTabs] = [:]
+    /// Quitting, Safari may close tabs and windows before it's gone, and the extension reports
+    /// fewer and fewer: this is what there was before they began to go.
+    private var closing: [String: (tabs: RecentTabs, at: Date)] = [:]
+    private static let quitTime: TimeInterval = 10
+    /// A profile whose tabs are in `recent` has reported: its extension is there to be told.
+    var onRecentWanted: (() -> Void)?
+
+    /// Notes the tabs of any profile that now has fewer, and keeps them once Safari has quit (or
+    /// had, in a session that ended without tabby).
+    private func noteClosing(_ loaded: [String: ProfileState], ended: [ProfileState], since start: Double) {
+        let ended = Dictionary(ended.map { ($0.profile, $0) }) { a, _ in a }
+        let count = { (state: ProfileState) in state.windows.reduce(0) { $0 + $1.tabs.count } }
+        closing = closing.filter { -$0.value.at.timeIntervalSinceNow < Self.quitTime }
+        for (id, state) in loaded {
+            if closing[id] == nil,
+               let before = [profiles[id], ended[id]].compactMap({ $0 }).max(by: { count($0) < count($1) }),
+               count(before) > count(state),
+               var tabs = RecentTabs(of: before, focused: lastFocused[id]?.window ?? before.focusedWindowId) {
+                // Tabs that were open until now are as recent as now, however long ago they changed.
+                if hasReported(id) { tabs.date = Date().timeIntervalSince1970 * 1000 }
+                closing[id] = (tabs, Date())
+            }
+            if start == .infinity || ended[id] != nil, let tabs = closing[id]?.tabs { keepRecent(tabs, of: id) }
+        }
+    }
+
+    private func recentFile(_ profile: String) -> URL? {
+        Shared.recentDir?.appending(path: profile + ".json", directoryHint: .notDirectory)
+    }
+
+    private func keepRecent(_ tabs: RecentTabs, of profile: String) {
+        guard recent[profile] != tabs else { return }
+        recent[profile] = tabs
+        guard let vault, let file = recentFile(profile), let data = try? JSONEncoder().encode(tabs) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do { try vault.seal(data, for: file)?.write(to: file, options: .atomic) } catch {
+            log.error("recent tabs: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func forgetRecent(_ profile: String) {
+        recent[profile] = nil
+        guard vault != nil, let file = recentFile(profile) else { return }
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    private func readRecent() {
+        guard let vault, let dir = Shared.recentDir,
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        for file in files where file.pathExtension == "json" {
+            guard let data = vault.read(file), let tabs = try? JSONDecoder().decode(RecentTabs.self, from: data) else { continue }
+            recent[file.deletingPathExtension().lastPathComponent] = tabs
+        }
+    }
+
+    /// Whether a profile has windows in this Safari session: a state from an earlier one is emptied.
+    private func hasReported(_ profile: String) -> Bool { profiles[profile]?.windows.isEmpty == false }
+
+    private func checkRecent() {
+        for id in recent.keys where profiles[id] == nil { forgetRecent(id) }
+        forgetExpired()
+        if recent.keys.contains(where: hasReported) { onRecentWanted?() }
+    }
+
+    private func forgetExpired() {
+        for (id, tabs) in recent where tabs.isExpired { forgetRecent(id) }
+    }
+
+    /// For a hello about to go out. A profile that hasn't reported may have no page yet to hear it,
+    /// so its tabs go with the next one too. One that has is listening: tabby forgets its tabs now.
+    func recentForHello() -> [String: [String: Any]] {
+        // Safari may have been closed for days, in which nothing was checked.
+        forgetExpired()
+        let all = recent
+        for id in all.keys where hasReported(id) { forgetRecent(id) }
+        return all.mapValues { ["salt": $0.salt, "tabs": $0.tabs] }
+    }
+
+    /// Safari has quit: no picture of a page and no list of tabs outlives its session, only the
+    /// hashes in `recent`.
     func forgetSession() {
         deleteThumbnails()
         thumbs.removeAll()
-        forgetPrivateWindows()
-        onChange?()
+        // Whether or not macOS still lists Safari as running.
+        reloadState(since: .infinity)
     }
 
-    private func deleteThumbnails() {
+    /// Deletes one profile's thumbnails, or all of them.
+    private func deleteThumbnails(of profile: String? = nil) {
         guard let dir = Shared.thumbsDir,
               let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-        for file in files { try? FileManager.default.removeItem(at: file) }
-    }
-
-    private func forgetPrivateWindows() {
-        guard let dir = Shared.stateDir,
-              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-        else { return }
-        var changed = false
-        for file in files where file.pathExtension == "json" {
-            guard let data = vault?.read(file, old: true), var state = try? JSONDecoder().decode(ProfileState.self, from: data),
-                  state.windows.contains(where: { $0.isPrivate == true }) else { continue }
-            state.windows.removeAll { $0.isPrivate == true }
-            guard let scrubbed = (try? JSONEncoder().encode(state)).flatMap({ vault?.seal($0, for: file) }) else { continue }
-            do { try scrubbed.write(to: file, options: .atomic); changed = true } catch {
-                log.error("private windows: \(error.localizedDescription, privacy: .public)")
-            }
+        for file in files where profile.map({ file.lastPathComponent.hasPrefix($0 + "_") }) ?? true {
+            try? FileManager.default.removeItem(at: file)
         }
-        if changed { reloadState() }
     }
 
     /// Whether a profile's extension running in this Safari session is from another version of
@@ -190,64 +363,91 @@ final class TabStore {
     static var hasReceivedPreview: Bool { UserDefaults.standard.bool(forKey: previewKey) }
     private static let previewKey = "hasReceivedPreview"
 
-    /// Decodes new or changed thumbnails for tabs that are in some window's top list; drops the rest.
+    /// The window of each profile whose pictures are held: the last focused one, or the only one.
+    /// Every window of every profile would hold several times the pictures the switcher shows;
+    /// another window's are read when it's focused, well before a Control-Tab in most cases.
+    var picturedWindows: [(profile: String, window: WindowState)] {
+        profiles.values.compactMap { state in
+            // Safari reports tabs it loads ahead of time in no window (id -1).
+            let windows = state.windows.filter { $0.id >= 0 }
+            let window = windows.count == 1 ? windows[0] : windows.first { $0.id == lastFocused[state.profile]?.window }
+            return window.map { (state.profile, $0) }
+        }
+    }
+
+    /// Decodes new or changed thumbnails for the top tabs of the windows in `picturedWindows`; the
+    /// rest are dropped once those are in, so no card is left without its picture in between.
     func reloadThumbs() {
         var wanted = Set<String>()
-        for state in profiles.values {
-            for window in state.windows where Settings.thumbnails {
-                for tab in window.tabs.prefix(Settings.historySize) {
-                    wanted.insert(Shared.thumbName(profile: state.profile, tabID: tab.id))
-                }
+        for (profile, window) in picturedWindows where Settings.thumbnails {
+            for tab in window.tabs.prefix(Settings.historySize) {
+                wanted.insert(Shared.thumbName(profile: profile, tabID: tab.id))
             }
         }
         wantedThumbs = wanted
-        thumbs = thumbs.filter { wanted.contains($0.key) }
+        if wanted.isEmpty { thumbs.removeAll() }
         onChange?()
 
         // Checking files and decoding happen off the main thread, so a thumbnail arriving while
         // the switcher is up never holds up a frame.
         guard let dir = Shared.thumbsDir else { return }
-        let known = thumbs.mapValues(\.date)
-        let size = DecodeSize(target: OverlayPanel.Metrics.current.maxThumbSize,
-                              backing: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)
+        let known = thumbs
+        let size = DecodeSize.current
         decodeSize = size
         let names = wanted
-        guard let vault else { return }
+        guard let vault, !names.isEmpty else { return }
         decodeQueue.async { [weak self] in
-            var changes: [String: (date: Date, image: Thumbnail)?] = [:]
+            var changes: [String: Picture?] = [:]
             for name in names {
                 let url = dir.appending(path: name)
                 guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                else { if known[name] != nil { changes[name] = .some(nil) }; continue }
-                if let cached = known[name], cached >= date { continue }
+                else { changes[name] = .some(nil); continue }
+                if known[name]?.isCurrent(date: date, size: size) == true { continue }
                 // Each picture's working memory goes before the next one is read.
                 let image = autoreleasepool { Self.decode(url, size: size, vault: vault).flatMap(Thumbnail.init) }
-                if let image { changes[name] = (date, image) }
+                if let image { changes[name] = Picture(date: date, size: size, image: image) }
             }
-            guard !changes.isEmpty else { return }
-            DispatchQueue.main.async { self?.apply(changes, size: size) }
+            DispatchQueue.main.async { self?.apply(changes, for: names, size: size) }
         }
     }
 
-    nonisolated private struct DecodeSize: Equatable {
+    nonisolated struct DecodeSize: Equatable {
         let target: CGSize
         let backing: CGFloat
+
+        /// What the switcher needs now: its size setting, on the sharpest display.
+        @MainActor static var current: DecodeSize {
+            DecodeSize(target: OverlayPanel.Metrics.current.maxThumbSize,
+                       backing: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)
+        }
+    }
+
+    /// A decoded thumbnail, the date of its file and the size it was decoded for.
+    nonisolated struct Picture {
+        let date: Date
+        let size: DecodeSize
+        let image: Thumbnail
+
+        /// Whether this is what decoding a file of `date` for `size` would give again.
+        func isCurrent(date: Date, size: DecodeSize) -> Bool { self.date >= date && self.size == size }
     }
 
     private let decodeQueue = DispatchQueue(label: "dev.mano.tabby.thumbs", qos: .userInitiated)
     private var wantedThumbs = Set<String>()
     private var decodeSize: DecodeSize?
 
-    /// Takes decoded thumbnails that are still wanted and newer than what's held.
-    private func apply(_ changes: [String: (date: Date, image: Thumbnail)?], size: DecodeSize) {
+    /// Takes decoded thumbnails that are still wanted and newer than what's held, then lets go of
+    /// the ones not among `names`, unless other ones have been asked for since.
+    private func apply(_ changes: [String: Picture?], for names: Set<String>, size: DecodeSize) {
         guard size == decodeSize else { return } // decoded for a switcher size that has since changed
         var changed = false
+        defer { if names == wantedThumbs { thumbs = thumbs.filter { names.contains($0.key) } } }
         for (name, change) in changes where wantedThumbs.contains(name) {
             guard let change else {
                 if thumbs.removeValue(forKey: name) != nil { changed = true }
                 continue
             }
-            if let cached = thumbs[name], cached.date >= change.date { continue }
+            if thumbs[name]?.isCurrent(date: change.date, size: size) == true { continue }
             thumbs[name] = change
             changed = true
         }

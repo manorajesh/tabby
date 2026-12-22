@@ -40,7 +40,13 @@ final class SafariBridge {
             [weak self] message in if message.application.bundleIdentifier == Self.bundleID { self?.onLaunch?() }
         }
         quit = workspace.notificationCenter.addObserver(of: workspace, for: .didTerminateApplication) {
-            [weak self] message in if message.application.bundleIdentifier == Self.bundleID { self?.onQuit?() }
+            [weak self] message in
+            // A second copy of Safari can quit while the user's stays open.
+            let quit = message.application.processIdentifier
+            guard message.application.bundleIdentifier == Self.bundleID,
+                  !NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
+                      .contains(where: { $0.processIdentifier != quit && !$0.isTerminated }) else { return }
+            self?.onQuit?()
         }
         frontmostChanged(workspace.frontmostApplication)
         events.onDenied.withLock {
@@ -87,6 +93,19 @@ final class SafariBridge {
         }
     }
 
+    var isFrontmost: Bool { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Self.bundleID }
+
+    /// For an action from the Shortcuts app, which can come before Safari was ever in front: finds
+    /// the running Safari and whether tabby may control it, asking if macOS never has. nil if
+    /// Safari isn't open.
+    func controlForAction() async -> AutomationState? {
+        guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first else { return nil }
+        safariPID = safari.processIdentifier
+        return await withCheckedContinuation { done in
+            automationState(ask: mayPromptForAutomation()) { done.resume(returning: $0) }
+        }
+    }
+
     // MARK: Accessibility
 
     struct WindowInfo {
@@ -98,7 +117,7 @@ final class SafariBridge {
     /// Tabby never asks for Accessibility; the window list gives the frame without any permission.
     func focusedWindow() -> WindowInfo? {
         guard let pid = safariPID else { return nil }
-        if AXIsProcessTrusted(), let info = axFocusedWindow(pid: pid) { return info }
+        if Self.accessibilityAllowed, let info = axFocusedWindow(pid: pid) { return info }
 
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return nil }
@@ -113,6 +132,15 @@ final class SafariBridge {
         return nil
     }
 
+    /// Whether tabby may use Accessibility with Safari. macOS 27.3 can allow it for some apps only.
+    /// Never asks, and never remembers: the user can change it at any time.
+    private static var accessibilityAllowed: Bool {
+        if #available(macOS 27.3, *) {
+            return AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionTargetBundleIdentifier: bundleID] as CFDictionary)
+        }
+        return AXIsProcessTrusted()
+    }
+
     private func axFocusedWindow(pid: pid_t) -> WindowInfo? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
@@ -120,6 +148,7 @@ final class SafariBridge {
         guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let window = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.2)   // each element has its own
 
         var pos = CGPoint.zero, size = CGSize.zero
         var posValue: CFTypeRef?, sizeValue: CFTypeRef?, titleValue: CFTypeRef?
@@ -135,33 +164,44 @@ final class SafariBridge {
     /// Opens a window of the profile called `profileName` with Safari's own File ▸ New Window ▸
     /// "New <profile> Window", the only way to open a profile's first window of a Safari session:
     /// its extension isn't running before that. Needs Accessibility, which tabby never asks for;
-    /// false without it, or if Safari has no such menu item.
-    func openWindowFromMenu(profileName: String) -> Bool {
-        guard AXIsProcessTrusted(), let pid = safariPID else { return false }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.5)
+    /// false without it, or if Safari has no such menu item. Reading the menus takes a call to
+    /// Safari for each item, so it's done off the main thread.
+    func openWindowFromMenu(profileName: String) async -> Bool {
+        guard Self.accessibilityAllowed, let pid = safariPID else { return false }
+        return await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                done.resume(returning: Self.pressNewWindow(profileName: profileName, pid: pid))
+            }
+        }
+    }
+
+    nonisolated private static func pressNewWindow(profileName: String, pid: pid_t) -> Bool {
+        // Once Safari stops answering, the rest isn't asked for: every call would wait again.
+        var stalled = false
+        func value(_ attribute: String, of element: AXUIElement) -> CFTypeRef? {
+            guard !stalled else { return nil }
+            AXUIElementSetMessagingTimeout(element, 0.5)
+            var value: CFTypeRef?
+            stalled = AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .cannotComplete
+            return value
+        }
         func children(_ element: AXUIElement) -> [AXUIElement] {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
-            return value as? [AXUIElement] ?? []
+            value(kAXChildrenAttribute, of: element) as? [AXUIElement] ?? []
         }
-        func title(_ element: AXUIElement) -> String {
-            var value: CFTypeRef?
-            AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &value)
-            return value as? String ?? ""
-        }
-        var bar: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &bar) == .success,
-              let bar, CFGetTypeID(bar) == AXUIElementGetTypeID() else { return false }
+        guard let bar = value(kAXMenuBarAttribute, of: AXUIElementCreateApplication(pid)),
+              CFGetTypeID(bar) == AXUIElementGetTypeID() else { return false }
         // Apple, Safari, File: the menus keep their places in every language.
         let menus = children(bar as! AXUIElement)
         guard menus.count > 2, let file = children(menus[2]).first else { return false }
         for item in children(file) {
             guard let submenu = children(item).first else { continue }
             let items = children(submenu)
-            let titles = items.map(title)
-            guard let i = Self.profileMenuItem(named: profileName, in: titles) else { continue }
-            return AXUIElementPerformAction(items[i], kAXPressAction as CFString) == .success
+            let titles = items.map { value(kAXTitleAttribute, of: $0) as? String ?? "" }
+            guard !stalled, let i = profileMenuItem(named: profileName, in: titles) else { continue }
+            // Safari can still be opening the window when the call gives up waiting: that isn't a
+            // failure, and the caller waits for the window.
+            let pressed = AXUIElementPerformAction(items[i], kAXPressAction as CFString)
+            return pressed == .success || pressed == .cannotComplete
         }
         return false
     }
@@ -188,6 +228,7 @@ final class SafariBridge {
     }
 
     /// Window server and AX rects use a top-left origin on the primary display; Cocoa uses bottom-left.
+    /// The same flip turns either into the other.
     func cocoaRect(_ r: CGRect) -> NSRect {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         return NSRect(x: r.minX, y: primaryHeight - r.minY - r.height, width: r.width, height: r.height)
@@ -197,18 +238,29 @@ final class SafariBridge {
 
     /// Switches Safari's front window to `tab` with one raw Apple Event, the fastest route (about
     /// 30ms quicker than messaging the extension). If Automation is denied, or the tab has moved
-    /// since the extension last reported its position, the extension switches by tab id instead.
+    /// since the extension last reported its position, the extension switches by tab id instead,
+    /// but only while Safari's front window can be the one the tab is in: it shows one of `front`,
+    /// or `tab` itself, if Safari switched after all but answered too late. Otherwise `elsewhere`
+    /// is called, and no window behind the front one changes its tab.
     /// The Apple Event goes out from a background queue, so the main thread stays free for the
     /// switcher's animation and the next key press.
-    func activate(tab: TabInfo, profile: String) {
+    func activate(tab: TabInfo, front: [TabInfo], profile: String, elsewhere: @escaping () -> Void) {
         let start = DispatchTime.now()
-        guard tab.index >= 0, !tab.url.isEmpty, automationAllowed != false else {
+        guard automationAllowed != false else {
             activateWithExtension(tab: tab, profile: profile)
             return
         }
         Task.immediate {
-            let switched = await events.switchTo(index: tab.index + 1, url: tab.url)
-            if switched { logSwitch(since: start) } else { activateWithExtension(tab: tab, profile: profile) }
+            if tab.index >= 0, !tab.url.isEmpty, await events.switchTo(index: tab.index + 1, url: tab.url) {
+                logSwitch(since: start)
+            } else if tab.id < 0 {
+                // Found by searching: the extension doesn't know it, but it may only have moved.
+                if await !events.switchTo(url: tab.url) { NSSound.beep() }
+            } else if let page = await events.currentPage(title: true), !page.canBe(oneOf: front), !page.matches(tab) {
+                elsewhere()
+            } else {
+                activateWithExtension(tab: tab, profile: profile)
+            }
         }
     }
 
@@ -257,13 +309,21 @@ final class SafariBridge {
         }
     }
 
-    /// Safari's ordinary next/previous tab, used where Tabby has no recent-tab list.
+    /// Safari's ordinary next/previous tab, used where Tabby has no recent-tab list. Only Safari
+    /// itself can do that, so without Safari control the key does nothing, and tabby says why.
     func cycleInTabOrder(reverse: Bool) {
-        guard automationAllowed != false else { return }
-        Task.immediate { await events.cycle(reverse: reverse) }
+        Task.immediate {
+            await events.cycle(reverse: reverse)
+            if controlIsOff { onControlNeeded?("⌃Tab") }
+        }
     }
 
-    /// nil until known. Asking ahead of time keeps the one-time consent prompt out of a switch.
+    /// Called with the shortcut that can't work because Safari control is off.
+    var onControlNeeded: ((String) -> Void)?
+
+    /// Whether macOS is known not to let tabby control Safari, from the moment Safari says so.
+    var controlIsOff: Bool { events.allowed.withLock { $0 } == false }
+
     /// Whether macOS lets tabby control Safari; nil until known.
     private(set) var automationAllowed: Bool? {
         didSet {
@@ -305,11 +365,17 @@ final class SafariBridge {
         }
     }
 
+    /// Whether macOS's consent prompt may come up now: not before the setup guide has explained it.
+    var mayPromptForAutomation: () -> Bool = { false }
+
+    /// Asking ahead of time keeps the one-time consent prompt out of a switch. Once turned down,
+    /// tabby only looks whether the user has allowed it since.
     func checkAutomationPermission() {
-        guard automationAllowed == nil else { return }
+        guard automationAllowed != true else { return }
+        let ask = automationAllowed == nil && mayPromptForAutomation()
         DispatchQueue.global(qos: .utility).async {
             let target = NSAppleEventDescriptor(bundleIdentifier: Self.bundleID)
-            let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, true)
+            let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask)
             DispatchQueue.main.async {
                 if status == noErr { self.automationAllowed = true }
                 else if status == OSStatus(errAEEventNotPermitted) { self.automationAllowed = false }
@@ -320,6 +386,8 @@ final class SafariBridge {
 
     /// The keys the extension's handler seals files with (see `Sealed`), from the store.
     var handlerKeys: () -> [String: String] = { [:] }
+    /// The tabs each profile used last before Safari quit (see `RecentTabs`), from the store.
+    var recentTabs: () -> [String: [String: Any]] = { [:] }
 
     /// Tells the running extension the settings it uses, and hands its handler tabby's keys: at
     /// launch, when a setting changes, and when the handler asks. Not while Safari isn't running
@@ -331,11 +399,19 @@ final class SafariBridge {
         info["thumbnails"] = Settings.thumbnails
         info["hideText"] = Settings.hideThumbnailText
         info["noThumbnails"] = Settings.sitesWithoutThumbnails
+        let recent = recentTabs()
+        if !recent.isEmpty { info["recent"] = recent }
         SFSafariApplication.dispatchMessage(
             withName: "hello", toExtensionWithIdentifier: Shared.extensionBundleID, userInfo: info
         ) { @Sendable error in
             if let error { log.error("dispatch hello failed: \(error.localizedDescription, privacy: .public)") }
         }
+    }
+
+    /// Every tab of Safari's front window, for the switcher's search; nil without Safari control.
+    func openTabs() async -> [OpenTab]? {
+        guard automationAllowed == true else { return nil }
+        return await events.openTabs()
     }
 
     /// Asks the extension to refresh the current tab's thumbnail.
@@ -345,11 +421,10 @@ final class SafariBridge {
             completionHandler: nil)
     }
 
-    /// The URL of the current tab in Safari's front window, straight from Safari, and with
-    /// `title` its title. Nils without Safari control; no URL for a page without one (such as the
-    /// Start Page).
-    func currentPage(title: Bool) async -> (url: String?, title: String?) {
-        guard automationAllowed == true else { return (nil, nil) }
+    /// The current tab in Safari's front window, straight from Safari, and with `title` its title.
+    /// nil if Safari couldn't be asked, as without Safari control.
+    func currentPage(title: Bool) async -> FrontPage? {
+        guard automationAllowed == true else { return nil }
         return await events.currentPage(title: title)
     }
 }

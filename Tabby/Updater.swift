@@ -40,9 +40,11 @@ final class Updater {
     private static let latestURL = URL(string: "https://api.github.com/repos/manorajesh/tabby/releases/latest")!
     nonisolated private static let downloadPrefix = "https://github.com/manorajesh/tabby/releases/download/"
     private static let lastCheckKey = "lastUpdateCheck"
-    private static let interval: TimeInterval = 24 * 60 * 60
+    nonisolated private static let interval: TimeInterval = 24 * 60 * 60
+    nonisolated private static let retryInterval: TimeInterval = 30 * 60
+    /// When GitHub was last asked, whether or not it answered.
+    private var lastAttempt = Date.distantPast
     private var timer: Timer?
-    private var download: URLSessionDownloadTask?
     private var progress: NSKeyValueObservation?
 
     /// Starts or stops the daily background check to match the setting. Safe to call again.
@@ -51,20 +53,29 @@ final class Updater {
         timer = nil
         // A dev build is never replaced behind your back; Check for Updates still works.
         guard Settings.automaticUpdateChecks, !AppInfo.isDev else { return }
-        let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date ?? .distantPast
-        let due = max(10, Self.interval - Date().timeIntervalSince(last))
-        timer = Timer.scheduledTimer(withTimeInterval: due, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.backgroundCheck() }
+        // For a Mac that never leaves Safari. A timer stands still while the Mac sleeps, so one a
+        // day long would come round every few days: this one only asks whether a check is due.
+        let timer = Timer(fire: Date(timeIntervalSinceNow: 10), interval: 60 * 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkIfDue() }
         }
-        timer?.tolerance = 60
+        timer.tolerance = 15 * 60
+        RunLoop.main.add(timer, forMode: .default)
+        self.timer = timer
     }
 
-    private func backgroundCheck() {
-        if case .idle = state { check(quietly: true) } else if case .upToDate = state { check(quietly: true) }
-        timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.backgroundCheck() }
-        }
-        timer?.tolerance = 60 * 60
+    /// The daily check, if it's time for it. Called when Safari comes to the front, when the Mac
+    /// wakes and every hour or so. Whatever the menu's row shows, a failure included, stays until
+    /// there's something new to show.
+    func checkIfDue() {
+        guard Settings.automaticUpdateChecks, !AppInfo.isDev else { return }
+        let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date ?? .distantPast
+        if Self.isCheckDue(at: Date(), lastSuccess: last, lastAttempt: lastAttempt) { check(quietly: true) }
+    }
+
+    /// A day after the last answer, and half an hour after the last try. A date in the future, from
+    /// a clock that was wrong, doesn't put checks off for longer than that.
+    nonisolated static func isCheckDue(at now: Date, lastSuccess: Date, lastAttempt: Date) -> Bool {
+        abs(now.timeIntervalSince(lastSuccess)) > interval && abs(now.timeIntervalSince(lastAttempt)) > retryInterval
     }
 
     /// A finished "up to date" or a failure only shows until the menu next opens.
@@ -83,6 +94,7 @@ final class Updater {
         case .checking, .downloading, .installing: return
         default: break
         }
+        lastAttempt = Date()
         if !quietly { state = .checking }
         var request = URLRequest(url: Self.latestURL, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -180,7 +192,6 @@ final class Updater {
                 self.state = .downloading(r, fraction)
             }
         }
-        download = task
         task.resume()
     }
 
@@ -210,12 +221,13 @@ final class Updater {
     /// The new app must be tabby, newer, and signed by the same team as the installed one.
     nonisolated private static func verify(_ app: URL, against current: URL,
                                            newerThan currentVersion: String) throws(UpdateError) {
-        guard let bundle = Bundle(url: app), bundle.bundleIdentifier == Bundle(url: current)?.bundleIdentifier,
-              let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-              isNewer(version, than: currentVersion),
-              bundle.object(forInfoDictionaryKey: "TabbyChannel") as? String != "dev"
+        // Not Bundle, which remembers what it first read at a path: the app is checked twice.
+        guard let info = CFBundleCopyInfoDictionaryForURL(app as CFURL) as? [String: Any],
+              let identifier = info["CFBundleIdentifier"] as? String, identifier == Bundle(url: current)?.bundleIdentifier,
+              let version = info["CFBundleShortVersionString"] as? String, isNewer(version, than: currentVersion),
+              info["TabbyChannel"] as? String != "dev"
         else { throw .invalid("The download isn't a newer release of tabby.") }
-        guard let team = teamIdentifier(of: current), let identifier = bundle.bundleIdentifier else {
+        guard let team = teamIdentifier(of: current) else {
             throw .invalid("This copy of tabby isn't signed, so updates can't be checked.")
         }
         let text = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
@@ -239,7 +251,6 @@ final class Updater {
 
     private func finishDownload(_ result: Result<URL, UpdateError>, release: Release, appURL: URL) {
         progress = nil
-        download = nil
         switch result {
         case .failure(let error):
             log.error("update: \(error.message, privacy: .public)")
@@ -257,9 +268,12 @@ final class Updater {
     /// Swaps the new app into place, then quits and reopens it once this process has exited.
     private func replace(_ appURL: URL, with newApp: URL) {
         do {
+            // Again: since it was checked, other programs could have changed it where it lay.
+            try Self.verify(newApp, against: appURL, newerThan: currentVersion)
             _ = try FileManager.default.replaceItemAt(appURL, withItemAt: newApp)
         } catch {
-            log.error("update swap: \(error.localizedDescription, privacy: .public)")
+            let reason = (error as? UpdateError)?.message ?? error.localizedDescription
+            log.error("update swap: \(reason, privacy: .public)")
             state = .failed("Couldn't install the update")
             return
         }

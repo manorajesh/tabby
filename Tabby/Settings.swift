@@ -29,7 +29,7 @@ enum Settings {
         }
     }
 
-    /// Control-1…9 switches Safari profiles in place. On by default.
+    /// Control-1…9 switches Safari profiles in place, and Control-0 goes back to the one before. On by default.
     static var profileShortcuts: Bool {
         get { UserDefaults.standard.object(forKey: "profileShortcuts") as? Bool ?? true }
         set {
@@ -55,6 +55,16 @@ enum Settings {
         set {
             guard newValue != copyLinkShortcut else { return }
             UserDefaults.standard.set(newValue, forKey: "copyLinkShortcut")
+            NotificationCenter.default.post(Changed())
+        }
+    }
+
+    /// Copied links lose the parameters that only track people (utm_…, fbclid and the like). On by default.
+    static var cleanCopiedLinks: Bool {
+        get { UserDefaults.standard.object(forKey: "cleanCopiedLinks") as? Bool ?? true }
+        set {
+            guard newValue != cleanCopiedLinks else { return }
+            UserDefaults.standard.set(newValue, forKey: "cleanCopiedLinks")
             NotificationCenter.default.post(Changed())
         }
     }

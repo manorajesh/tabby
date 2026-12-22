@@ -29,6 +29,22 @@ actor SafariEvents {
         return perform(Self.set(Self.property("cTab", of: window), to: match))
     }
 
+    /// Makes current the first tab that shows `url`, wherever it has moved to.
+    func switchTo(url: String) -> Bool {
+        let window = Self.frontWindow
+        let match = Self.tab(where: [("pURL", NSAppleEventDescriptor(string: url))], in: window)
+        return perform(Self.set(Self.property("cTab", of: window), to: match))
+    }
+
+    /// Every tab of the front window, left to right, in two round trips however many there are; nil
+    /// if Safari couldn't be asked, or the tabs changed in between.
+    func openTabs() -> [OpenTab]? {
+        let tabs = Self.allTabs(of: Self.frontWindow)
+        guard !Task.isCancelled, let titles = every("pnam", of: tabs),
+              !Task.isCancelled, let urls = every("pURL", of: tabs), !urls.isEmpty, titles.count == urls.count else { return nil }
+        return zip(titles, urls).map { OpenTab(title: Self.text($0), url: Self.text($1)) }
+    }
+
     /// Closes the tab at `index` (1-based) only if it still shows `url`.
     func close(index: Int, url: String) -> Bool {
         let match = Self.tab(where: [("pidx", NSAppleEventDescriptor(int32: Int32(index))),
@@ -48,34 +64,41 @@ actor SafariEvents {
         _ = send(Self.set(Self.property("cTab", of: window), to: Self.tab(next, of: window)))
     }
 
-    /// The current tab's URL in the front window (nil for a page without one, such as the Start
-    /// Page), and with `title`, its title.
-    func currentPage(title wantsTitle: Bool) -> (url: String?, title: String?) {
+    /// The page in the front window, with its title if `title`; nil if Safari couldn't be asked, or
+    /// the answer is no longer wanted.
+    func currentPage(title wantsTitle: Bool) -> FrontPage? {
         let tab = Self.property("cTab", of: Self.frontWindow)
-        let url = send(Self.get(Self.property("pURL", of: tab)))?.stringValue
+        guard !Task.isCancelled, let url = send(Self.get(Self.property("pURL", of: tab))), !Task.isCancelled else { return nil }
         let title = wantsTitle ? send(Self.get(Self.property("pnam", of: tab)))?.stringValue : nil
-        return (url?.isEmpty == false ? url : nil, title)
+        return FrontPage(url: url.stringValue.flatMap { $0.isEmpty ? nil : $0 }, title: title)
     }
 
     // MARK: Windows
 
-    /// Every window's id, front to back, in one round trip.
-    func windowIDs() -> [Int] { every("ID  ").map { Int($0.int32Value) } }
+    /// Brings Safari in front of the other apps.
+    func activate() { _ = perform(Self.event("misc", "actv")) }
 
-    /// Front to back. Six round trips, whatever the number of windows.
-    func windows() -> [SafariWindow] {
-        let ids = every("ID  "), titles = every("pnam"), bounds = every("pbnd"), visible = every("pvis")
+    /// Every window's id, front to back, in one round trip.
+    func windowIDs() -> [Int] { (every("ID  ") ?? []).map { Int($0.int32Value) } }
+
+    /// Front to back; nil if Safari didn't answer. Seven round trips, whatever the number of windows.
+    func windows() -> [SafariWindow]? {
+        guard let ids = every("ID  ") else { return nil }
+        if ids.isEmpty { return [] }
+        let titles = every("pnam") ?? [], bounds = every("pbnd") ?? [], visible = every("pvis") ?? []
+        let minimized = every("pmnd") ?? []
         let currentTabs = Self.property("cTab", of: Self.allWindows)
-        let urls = every("pURL", of: currentTabs), tabTitles = every("pnam", of: currentTabs)
+        let urls = every("pURL", of: currentTabs) ?? [], tabTitles = every("pnam", of: currentTabs) ?? []
         guard ids.count == titles.count, ids.count == bounds.count, ids.count == visible.count else {
             log.error("safari windows: \(ids.count) ids, \(titles.count) titles, \(bounds.count) bounds, \(visible.count) visible")
-            return []
+            return nil
         }
         return ids.indices.map { i in
-            SafariWindow(id: Int(ids[i].int32Value), title: titles[i].stringValue ?? "",
-                         bounds: Self.rect(bounds[i]), visible: visible[i].booleanValue,
-                         url: i < urls.count ? urls[i].stringValue ?? "" : "",
-                         tabTitle: i < tabTitles.count ? tabTitles[i].stringValue ?? "" : "")
+            let inDock = i < minimized.count && minimized[i].booleanValue
+            return SafariWindow(id: Int(ids[i].int32Value), title: titles[i].stringValue ?? "",
+                                bounds: Self.rect(bounds[i]), visible: visible[i].booleanValue && !inDock,
+                                url: i < urls.count ? urls[i].stringValue ?? "" : "",
+                                tabTitle: i < tabTitles.count ? tabTitles[i].stringValue ?? "" : "", minimized: inDock)
         }
     }
 
@@ -83,16 +106,30 @@ actor SafariEvents {
     func swap(in window: SafariWindow, for front: SafariWindow) -> Bool {
         guard !Task.isCancelled else { return false }
         if window.bounds != front.bounds { setBounds(window.id, front.bounds) }
-        guard setVisible(window.id, true), setIndex(window.id, 1) else { return false }
+        guard reveal(window) else { return false }
         return setVisible(front.id, false)
     }
 
-    /// Brings a window the extension just opened to the front with `bounds`, and hides `front`.
-    func adopt(_ new: SafariWindow, bounds: CGRect, hiding front: Int) -> Bool {
+    /// Shows `window` where it is, in front of the others.
+    func reveal(_ window: SafariWindow) -> Bool {
+        guard !Task.isCancelled else { return false }
+        if window.minimized { set("pmnd", of: window.id, to: NSAppleEventDescriptor(boolean: false)) }
+        return setVisible(window.id, true) && setIndex(window.id, 1)
+    }
+
+    /// Whether a window has any tabs. Safari goes on listing some windows after they're closed, as
+    /// hidden ones without tabs. True if Safari doesn't answer.
+    func hasTabs(_ id: Int) -> Bool {
+        (send(Self.countTabs(in: Self.window(id)))?.int32Value ?? 1) > 0
+    }
+
+    /// Brings a window the extension just opened to the front with `bounds`, and hides `front`, if
+    /// there was one.
+    func adopt(_ new: SafariWindow, bounds: CGRect, hiding front: Int?) -> Bool {
         guard !Task.isCancelled else { return false }
         if new.bounds != bounds { setBounds(new.id, bounds) }
         guard setIndex(new.id, 1) else { return false }
-        return setVisible(front, false)
+        return front.map { setVisible($0, false) } ?? true
     }
 
     /// Hides `ids` and brings `front` to the front.
@@ -101,17 +138,23 @@ actor SafariEvents {
         setIndex(front, 1)
     }
 
-    /// Shows the windows among `ids` that still exist, keeping the front window in front.
-    func show(_ ids: Set<Int>) {
-        let windows = windows()
-        let existing = Set(windows.map(\.id))
+    /// Shows the windows among `ids` that still exist, keeping the front window in front. Returns
+    /// the ones Safari showed.
+    func show(_ ids: Set<Int>) -> Set<Int> {
+        guard let windows = windows() else { return [] }
         let front = windows.first(where: \.visible)
-        for id in ids where existing.contains(id) { setVisible(id, true) }
+        let shown = ids.intersection(windows.map(\.id)).filter { setVisible($0, true) }
         if let front { setIndex(front.id, 1) }  // shown windows come forward; keep the user's in front
+        return shown
     }
 
-    private func every(_ property: String, of object: NSAppleEventDescriptor = allWindows) -> [NSAppleEventDescriptor] {
-        guard let list = send(Self.get(Self.property(property, of: object))) else { return [] }
+    /// One property of every window (or of `object`); nil if Safari didn't answer.
+    private func every(_ property: String, of object: NSAppleEventDescriptor = allWindows) -> [NSAppleEventDescriptor]? {
+        guard let list = send(Self.get(Self.property(property, of: object))) else { return nil }
+        // A reply that holds an error instead of a list: Safari has no such objects, or failed.
+        if let error = list.paramDescriptor(forKeyword: keyErrorNumber)?.int32Value {
+            return error == Int32(errAENoSuchObject) ? [] : nil
+        }
         return (0..<list.numberOfItems).compactMap { list.atIndex($0 + 1) }
     }
 
@@ -197,9 +240,16 @@ actor SafariEvents {
         specifier("cwin", form: "indx", data: NSAppleEventDescriptor(int32: 1), in: .null())
     }
 
+    nonisolated private static var all: NSAppleEventDescriptor {
+        NSAppleEventDescriptor(descriptorType: typeAbsoluteOrdinal, bytes: [kAEAll], length: MemoryLayout<OSType>.size)!
+    }
+
     nonisolated private static var allWindows: NSAppleEventDescriptor {
-        specifier("cwin", form: "indx", data: NSAppleEventDescriptor(descriptorType: typeAbsoluteOrdinal, bytes: [kAEAll],
-                                                                    length: MemoryLayout<OSType>.size)!, in: .null())
+        specifier("cwin", form: "indx", data: all, in: .null())
+    }
+
+    nonisolated private static func allTabs(of window: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+        specifier("bTab", form: "indx", data: all, in: window)
     }
 
     nonisolated private static func window(_ id: Int) -> NSAppleEventDescriptor {
@@ -259,6 +309,11 @@ actor SafariEvents {
         return e
     }
 
+    /// A title or address; empty for a tab without one, whose "missing value" would read "msng".
+    nonisolated static func text(_ d: NSAppleEventDescriptor) -> String {
+        d.descriptorType == typeType ? "" : d.stringValue ?? ""
+    }
+
     /// Safari reports bounds as a rectangle descriptor (top, left, bottom, right), or as a list
     /// {left, top, right, bottom} when coerced.
     nonisolated static func rect(_ d: NSAppleEventDescriptor) -> CGRect {
@@ -290,14 +345,50 @@ nonisolated struct SafariWindow: Sendable {
     let id: Int
     let title: String
     let bounds: CGRect   // top-left origin, as Safari reports it
-    let visible: Bool
+    let visible: Bool    // on screen: neither hidden nor in the Dock
     let url: String
     let tabTitle: String
+    /// In the Dock.
+    var minimized = false
 
     /// "me — Page" -> "me". Safari puts the profile's name first once there's more than one.
     var profileName: String? {
         guard !tabTitle.isEmpty, title.hasSuffix(" — " + tabTitle) else { return nil }
         let name = String(title.dropLast(tabTitle.count + 3))
         return name.isEmpty ? nil : name
+    }
+}
+
+/// The page in Safari's front window, as Safari itself answers.
+nonisolated struct FrontPage: Equatable, Sendable {
+    /// nil for a page without an address, such as the Start Page.
+    var url: String?
+    var title: String?
+
+    /// Whether this is the page of `tab`, as the extension last reported it. Its address or its
+    /// title is enough: right after a page loads, the report can still be a moment behind on one.
+    func matches(_ tab: TabInfo) -> Bool {
+        (!tab.url.isEmpty && tab.url == url) || (!tab.title.isEmpty && tab.title == title)
+    }
+
+    /// Whether this can be the page of one of `tabs`. A tab the extension may not read (a site
+    /// without website access, the Start Page) has neither address nor title, and can't be ruled out.
+    func canBe(oneOf tabs: [TabInfo]) -> Bool {
+        tabs.contains { matches($0) || ($0.url.isEmpty && $0.title.isEmpty) }
+    }
+
+    /// Whether the front window is one the extension can't see: its page is neither that of the
+    /// window tabby took it for, whose tab in front is `current`, nor that of any window it knows.
+    func isUnknown(current: TabInfo, known: [TabInfo]) -> Bool {
+        guard url != nil || title != nil else { return false }   // nothing to go by
+        return !canBe(oneOf: [current]) && !known.contains(where: matches)
+    }
+
+    /// What Shift-Command-C copies: Safari's own answer, even when it's that the page has no
+    /// address. The extension's report of the window counts only when Safari couldn't be asked.
+    static func toCopy(safari: FrontPage?, reported: TabInfo?) -> FrontPage {
+        guard let safari else { return FrontPage(url: reported?.url, title: reported?.title) }
+        let title = safari.title ?? (reported?.url == safari.url ? reported?.title : nil)
+        return FrontPage(url: safari.url, title: title)
     }
 }

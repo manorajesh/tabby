@@ -44,6 +44,9 @@ nonisolated enum Shared {
     /// Favicons the extension fetched, named by `TabInfo.icon`.
     static var iconsDir: URL? { container?.appending(path: "icons", directoryHint: .isDirectory) }
 
+    /// Which tabs each profile used last, while Safari is closed (see `RecentTabs`).
+    static var recentDir: URL? { container?.appending(path: "recent", directoryHint: .isDirectory) }
+
     static func stateFile(profile: String) -> URL? {
         stateDir?.appending(path: "\(profile).json", directoryHint: .notDirectory)
     }
@@ -76,7 +79,7 @@ nonisolated struct TabInfo: Codable, Equatable {
 nonisolated struct WindowState: Codable, Equatable {
     var id: Int
     var tabs: [TabInfo]
-    /// A Private Browsing window: dropped from the file once Safari quits.
+    /// A Private Browsing window.
     var isPrivate: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
@@ -86,6 +89,7 @@ nonisolated struct WindowState: Codable, Equatable {
 }
 
 /// Everything one Safari profile's extension instance knows, written as `state/<profile>.json`.
+/// tabby empties `windows` once Safari quits.
 nonisolated struct ProfileState: Codable, Equatable {
     var profile: String
     var focusedWindowId: Int

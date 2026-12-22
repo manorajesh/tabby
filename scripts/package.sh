@@ -17,11 +17,11 @@ xcodegen generate --quiet
 rm -rf build/Build/Products/Release
 xcodebuild -project Tabby.xcodeproj -scheme Tabby -configuration Release \
   -destination "generic/platform=macOS" -derivedDataPath build -quiet build \
-  TABBY_CHANNEL=release \
+  TABBY_CHANNEL=release DEPLOYMENT_POSTPROCESSING=YES \
   CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS=--timestamp
 # TABBY_CHANNEL: the only release build; everything else is labelled dev. No get-task-allow
 # (a debugger could otherwise attach to a release), and a timestamp, so the signature outlives
-# the certificate.
+# the certificate. DEPLOYMENT_POSTPROCESSING strips the symbols, before signing.
 
 APP=build/Build/Products/Release/tabby.app
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
@@ -34,10 +34,19 @@ for CODE in "$APP" "$APP"/Contents/PlugIns/*.appex; do
   fi
   SIGNATURE=$(codesign -dvv "$CODE" 2>&1)
   [[ $SIGNATURE == *$'\n'Timestamp=* ]] || { echo "$CODE has no secure timestamp." >&2; exit 1; }
+  # Stripped, the binaries don't name the folder they were built in.
+  if grep -rqF "$PWD" "$CODE/Contents/MacOS"; then
+    echo "$CODE still has its symbols." >&2; exit 1
+  fi
 done
 CHANNEL=$(/usr/libexec/PlistBuddy -c "Print :TabbyChannel" "$APP/Contents/Info.plist")
 [[ "$CHANNEL" == release ]] || { echo "Built a $CHANNEL build, not a release." >&2; exit 1; }
 ZIP="build/tabby-$VERSION.zip"
 rm -f "$ZIP"
-ditto -c -k --keepParent "$APP" "$ZIP"
+# Without extended attributes, which would add a hidden file for each file in the app.
+ditto -c -k --norsrc --noextattr --keepParent "$APP" "$ZIP"
+# Reading a crash report of this version needs its symbols; the next build deletes these.
+rm -rf "build/tabby-$VERSION-symbols"
+mkdir "build/tabby-$VERSION-symbols"
+cp -R build/Build/Products/Release/*.dSYM "build/tabby-$VERSION-symbols/"
 echo "$ZIP"

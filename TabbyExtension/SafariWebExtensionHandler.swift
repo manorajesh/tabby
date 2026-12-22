@@ -17,6 +17,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         let item = context.inputItems.first as? NSExtensionItem
         let profile = (item?.userInfo?[SFExtensionProfileKey] as? UUID)?.uuidString ?? "default"
         let message = item?.userInfo?[SFExtensionMessageKey] as? [String: Any] ?? [:]
+        Self.firstProfile.withLock { $0 = $0 ?? profile }
 
         var reply: [String: Any] = ["profile": profile]
         switch message["type"] as? String {
@@ -31,6 +32,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             let known = Self.keys.withLock { $0 }
             reply["autoPiP"] = known?.autoPiP ?? Shared.autoPictureInPicture
             reply["thumbnails"] = known?.thumbnails ?? true
+            if let known { reply["noThumbnails"] = known.noThumbnails }
         case "key": takeKeys(message)
         case "log": log.info("extension [\(profile, privacy: .public)]: \(message["text"] as? String ?? "", privacy: .public)")
         default: break
@@ -62,6 +64,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         var thumbnails: Bool
         /// Thumbnails are kept with their text painted over (see `TextHiding`).
         var hideText: Bool
+        /// Sites that never get a thumbnail, as the extension names them (see `SiteList`).
+        var noThumbnails: [String]
     }
     private static let keys = Mutex<Keys?>(nil)
     private static let lastAsked = Mutex<Date>(.distantPast)
@@ -75,7 +79,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             $0 = Keys(seal: key, names: SymmetricKey(data: names), autoPiP: message["autoPiP"] as? Bool ?? true,
                       thumbnails: message["thumbnails"] as? Bool ?? true,
                       // An extension from before this setting doesn't pass it on: text stays hidden.
-                      hideText: message["hideText"] as? Bool ?? true)
+                      hideText: message["hideText"] as? Bool ?? true,
+                      noThumbnails: message["noThumbnails"] as? [String] ?? [])
         }
     }
 
@@ -115,6 +120,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     /// True once the thumbnail is on disk: the extension then doesn't send the same picture again.
     private func writeThumb(_ message: [String: Any], profile: String) -> Bool {
         guard let settings = Self.keys.withLock({ $0 }) else { askForKey(); return false }
+        // The extension leaves listed sites alone; this makes sure. One from before this says no host.
+        if let host = message["host"] as? String, SiteList.covers(host, settings.noThumbnails) { return false }
         guard settings.thumbnails,
               let tabID = message["tabId"] as? Int,
               let dataURL = message["data"] as? String,
@@ -205,10 +212,18 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         try? FileManager.default.removeItem(at: dir.appending(path: "private", directoryHint: .isDirectory))
     }
 
+    /// The first profile to report since this process started, which is as Safari starts. No private
+    /// window outlives Safari, so what the last session left goes when that profile's page starts,
+    /// once. A profile that starts later leaves the icons alone: another's private window may be open.
+    private static let firstProfile = Mutex<String?>(nil)
+    private static let forgotPrivateIcons = Mutex<Bool>(false)
+
     /// Safari reuses tab ids after a relaunch, so a fresh extension start clears that profile's thumbnails.
     private func resetThumbs(profile: String) {
-        // No private window outlives Safari.
-        forgetPrivateIcons()
+        if Self.firstProfile.withLock({ $0 }) == profile, Self.forgotPrivateIcons.withLock({ done in
+            defer { done = true }
+            return !done
+        }) { forgetPrivateIcons() }
         guard let dir = Shared.thumbsDir,
               let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
         for name in files where name.hasPrefix("\(profile)_") || Self.isStale(dir.appending(path: name), name: name) {

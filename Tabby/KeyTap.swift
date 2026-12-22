@@ -16,9 +16,11 @@ final class KeyTap {
         case close
         /// Control-M while the switcher is up: mute or unmute the selected tab.
         case mute
+        /// Control-/ while the switcher is up: search every open tab.
+        case search
         case commit
         case cancel
-        /// Control-1…9: switch to that Safari profile.
+        /// Control-1…9: switch to that Safari profile. Control-0: to the one before.
         case profile(Int)
         /// Shift-Command-C: copy the current page's URL.
         case copyLink
@@ -31,8 +33,10 @@ final class KeyTap {
     private let onAction: (Action) -> Void
     private var handler: EventHandlerRef?
     private var tabRefs: [EventHotKeyRef] = []
-    /// Escape, Return, arrows, W and M: registered only while a switch is in progress.
+    /// Escape, Return and arrows: registered only while a switch is in progress.
     private var sessionRefs: [EventHotKeyRef] = []
+    /// W, M and /: the same, until a search makes them keys to type with.
+    private var letterRefs: [EventHotKeyRef] = []
     private var profileRefs: [EventHotKeyRef] = []
     private var copyLinkRefs: [EventHotKeyRef] = []
     /// Holding Shift-Command-C copies once, until it's released.
@@ -43,17 +47,20 @@ final class KeyTap {
     private var repeatingKey: ID?
 
     private(set) var inSession = false
+    /// The switcher is a search: letting go of Control doesn't switch, and it's up until something
+    /// else ends the session.
+    private var isSearching = false
     private var safariFrontmost = false
     private var ready = false
 
     private static let signature: OSType = 0x5442_4259 // 'TBBY'
     private enum ID: UInt32 {
         case tab = 1, shiftTab, escape, copyLink, enter, close, left, right, up, down
-        case copyMarkdownLink = 20, mute
-        case profile1 = 11, profile2, profile3, profile4, profile5, profile6, profile7, profile8, profile9
+        case copyMarkdownLink = 20, mute, search
+        case profile0 = 30, profile1, profile2, profile3, profile4, profile5, profile6, profile7, profile8, profile9
     }
-    private static let digitKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
-                                    kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
+    private static let digitKeys = [kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4,
+                                    kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
 
     init(onAction: @escaping (Action) -> Void) {
         self.onAction = onAction
@@ -115,10 +122,11 @@ final class KeyTap {
             tabRefs.forEach { UnregisterEventHotKey($0) }
             tabRefs = []
         }
-        let wantProfiles = want && Settings.profileShortcuts
+        // Digits are typed in a search, like letters.
+        let wantProfiles = want && Settings.profileShortcuts && !isSearching
         if wantProfiles, profileRefs.isEmpty {
             profileRefs = Self.digitKeys.enumerated().compactMap { i, key in
-                register(key, controlKey, ID(rawValue: ID.profile1.rawValue + UInt32(i))!)
+                register(key, controlKey, ID(rawValue: ID.profile0.rawValue + UInt32(i))!)
             }
         } else if !wantProfiles, !profileRefs.isEmpty {
             profileRefs.forEach { UnregisterEventHotKey($0) }
@@ -146,7 +154,8 @@ final class KeyTap {
                 begin()
                 onAction(.begin(reverse: reverse))
             }
-            startRepeat(id) { .step(reverse: reverse, isRepeat: true) }
+            // With nothing to switch to, the action has already ended the session.
+            if inSession { startRepeat(id) { .step(reverse: reverse, isRepeat: true) } }
         case (.tab, false), (.shiftTab, false):
             stopRepeat(id)
             if inSession { onAction(.tabReleased) }
@@ -160,12 +169,21 @@ final class KeyTap {
             guard inSession else { return }
             end()
             onAction(.commit)
+        // A press that was waiting as the search began was meant as a letter, not to close a tab.
         case (.close, true):
-            guard inSession else { return }
+            guard inSession, !isSearching else { return }
             onAction(.close)
         case (.mute, true):
-            guard inSession else { return }
+            guard inSession, !isSearching else { return }
             onAction(.mute)
+        case (.search, true):
+            guard inSession, !isSearching else { return }
+            isSearching = true
+            stopRepeat()
+            letterRefs.forEach { UnregisterEventHotKey($0) }
+            letterRefs = []
+            updateRegistration()
+            onAction(.search)
         case (.left, true), (.right, true), (.up, true), (.down, true):
             guard inSession else { return }
             let direction: Direction = id == .left ? .left : id == .right ? .right : id == .up ? .up : .down
@@ -179,9 +197,9 @@ final class KeyTap {
             guard !inSession, !copyLinkDown else { return }
             copyLinkDown = true
             onAction(id == .copyLink ? .copyLink : .copyMarkdownLink)
-        case (_, true) where id.rawValue >= ID.profile1.rawValue:
+        case (_, true) where id.rawValue >= ID.profile0.rawValue:
             guard !inSession else { return }
-            onAction(.profile(Int(id.rawValue - ID.profile1.rawValue) + 1))
+            onAction(.profile(Int(id.rawValue - ID.profile0.rawValue)))
         default:
             break
         }
@@ -194,15 +212,25 @@ final class KeyTap {
         // Control is held throughout, so these are all Control-something.
         SystemShortcuts.suspendArrows()
         let keys: [(Int, ID)] = [(kVK_Escape, .escape), (kVK_Return, .enter), (kVK_ANSI_KeypadEnter, .enter),
-                                 (kVK_ANSI_W, .close), (kVK_ANSI_M, .mute), (kVK_LeftArrow, .left), (kVK_RightArrow, .right),
-                                 (kVK_UpArrow, .up), (kVK_DownArrow, .down)]
+                                 (kVK_LeftArrow, .left), (kVK_RightArrow, .right), (kVK_UpArrow, .up), (kVK_DownArrow, .down)]
         sessionRefs = keys.compactMap { register($0.0, controlKey, $0.1) }
+        letterRefs = [register(kVK_ANSI_W, controlKey, .close), register(kVK_ANSI_M, controlKey, .mute),
+                      register(kVK_ANSI_KeypadDivide, controlKey, .search)].compactMap { $0 }
+        if let slash = Self.key(typing: "/"), let ref = register(slash.key, controlKey | slash.modifiers, .search) {
+            letterRefs.append(ref)
+        }
         // Control's release is what commits; poll it only while a switch is in progress.
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8), leeway: .milliseconds(1))
         timer.setEventHandler { [weak self] in
             guard let self, self.inSession else { return }
-            if !CGEventSource.flagsState(.combinedSessionState).contains(.maskControl) {
+            guard !CGEventSource.flagsState(.combinedSessionState).contains(.maskControl) else { return }
+            if self.isSearching {
+                // A search can stay up for long, but without Control its arrows are ordinary keys:
+                // there's nothing left to watch, and Mission Control gets its own back at once.
+                self.stopPolling()
+                SystemShortcuts.resume()
+            } else {
                 self.end()
                 self.onAction(.commit)
             }
@@ -211,16 +239,54 @@ final class KeyTap {
         modifierPoll = timer
     }
 
-    private func end() {
-        inSession = false
-        stopRepeat()
+    private func stopPolling() {
         modifierPoll?.cancel()
         modifierPoll = nil
-        sessionRefs.forEach { UnregisterEventHotKey($0) }
+    }
+
+    private func end() {
+        inSession = false
+        isSearching = false
+        stopRepeat()
+        stopPolling()
+        (sessionRefs + letterRefs).forEach { UnregisterEventHotKey($0) }
         sessionRefs = []
+        letterRefs = []
         SystemShortcuts.resume()
         updateRegistration()
     }
+
+    // MARK: Keyboard layout
+
+    /// The key that types `character` on the keyboard layout in use, and what's held with it: hot
+    /// keys go by key, and "/" is Shift-7 in German, say. For a layout without it, the one macOS
+    /// uses for shortcuts there.
+    static func key(typing character: String) -> (key: Int, modifiers: Int)? {
+        for source in [TISCopyCurrentKeyboardLayoutInputSource(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()] {
+            if let source = source?.takeRetainedValue(), let key = key(typing: character, on: source) { return key }
+        }
+        return nil
+    }
+
+    static func key(typing character: String, on source: TISInputSource) -> (key: Int, modifiers: Int)? {
+        guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { bytes in
+            guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }
+            for modifiers in [0, shiftKey, optionKey, shiftKey | optionKey] {
+                // The main block only: the keypad's keys come after it.
+                for key in 0...kVK_ANSI_Grave {
+                    var dead: UInt32 = 0, length = 0, typed = [UniChar](repeating: 0, count: 4)
+                    UCKeyTranslate(layout, UInt16(key), UInt16(kUCKeyActionDown), UInt32(modifiers >> 8), UInt32(LMGetKbdType()),
+                                   OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, typed.count, &length, &typed)
+                    if String(utf16CodeUnits: typed, count: length) == character { return (key, modifiers) }
+                }
+            }
+            return nil
+        }
+    }
+
+    // MARK: Key repeat
 
     /// Hot keys don't auto-repeat, so holding Tab or an arrow is emulated at the user's key repeat
     /// rate. The last key pressed is the one that repeats.

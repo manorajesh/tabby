@@ -71,6 +71,21 @@ nonisolated enum Sealed {
     }
 }
 
+/// The sites the user wants no thumbnails of. The extension's page names them, and the page a
+/// picture is of, by host name alone, international ones in their xn-- form (`siteOf` in
+/// background.js, which applies the same rule).
+nonisolated enum SiteList {
+    /// Whether `host` is one of `sites` or under one; its port and trailing dot don't matter.
+    static func covers(_ host: String, _ sites: [String]) -> Bool {
+        var host = host.lowercased()
+        if let port = host.range(of: ":[0-9]*$", options: .regularExpression), !host.hasPrefix("[") || host.contains("]:") {
+            host.removeSubrange(port)
+        }
+        if host.hasSuffix(".") { host.removeLast() }
+        return sites.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+}
+
 /// A site chooses its icon's bytes, in any format macOS can read. The extension's handler, which
 /// is sandboxed, draws the icon and keeps a small PNG of its own making; tabby.app, which isn't,
 /// only ever reads those.
@@ -82,20 +97,53 @@ nonisolated enum IconImage {
     static func isPNG(_ data: Data) -> Bool { data.starts(with: pngStart) }
     static func isJPEG(_ data: Data) -> Bool { data.starts(with: jpegStart) }
 
-    /// `data` drawn at up to `maxPixels` and written again as a PNG; nil if it isn't an image.
+    /// `data` drawn at up to `maxPixels` and written again as a PNG; nil if it isn't an image, or
+    /// is too large to open.
     static func png(from data: Data) -> Data? {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 {
+            guard let image = largest(in: source) else { return nil }
+            return png(size: CGSize(width: image.width, height: image.height), pixels: max(image.width, image.height)) { _ in image }
+        }
+        // ImageIO doesn't read SVG, which has no pixels to count. AppKit does.
         guard let image = NSImage(data: data), image.isValid, image.size.width > 0, image.size.height > 0 else { return nil }
-        // The largest size the icon has, up to the limit (an .ico holds several).
-        let largest = image.representations.map { max($0.pixelsWide, $0.pixelsHigh) }.max() ?? 0
-        let side = CGFloat(min(maxPixels, max(largest, 64)))
-        let scale = side / max(image.size.width, image.size.height)
-        let width = max(1, Int((image.size.width * scale).rounded())), height = max(1, Int((image.size.height * scale).rounded()))
+        let pixels = image.representations.map { max($0.pixelsWide, $0.pixelsHigh) }.max() ?? 0
+        return png(size: image.size, pixels: pixels) { size in
+            var rect = CGRect(origin: .zero, size: size)
+            return image.cgImage(forProposedRect: &rect, context: nil, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+        }
+    }
+
+    /// A small file can hold a picture of a billion pixels: sizes are read before any is decoded,
+    /// and pictures larger than this on a side are passed over.
+    static let maxSourcePixels = 2048
+
+    /// The largest picture in `source` within the limit (an .ico holds several), the right way up.
+    private static func largest(in source: CGImageSource) -> CGImage? {
+        var best: (index: Int, side: Int)?
+        for index in 0..<CGImageSourceGetCount(source) {
+            guard let sizes = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                  let width = sizes[kCGImagePropertyPixelWidth] as? Int, let height = sizes[kCGImagePropertyPixelHeight] as? Int,
+                  width > 0, height > 0, max(width, height) <= maxSourcePixels else { continue }
+            if max(width, height) > best?.side ?? 0 { best = (index, max(width, height)) }
+        }
+        guard let best else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: best.side,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, best.index, options as CFDictionary)
+    }
+
+    /// A picture of `size`, `pixels` on its longer side at best, as a PNG no smaller than 64 pixels.
+    private static func png(size: CGSize, pixels: Int, picture: (CGSize) -> CGImage?) -> Data? {
+        let side = CGFloat(min(maxPixels, max(pixels, 64)))
+        let scale = side / max(size.width, size.height)
+        let width = max(1, Int((size.width * scale).rounded())), height = max(1, Int((size.height * scale).rounded()))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        var rect = CGRect(x: 0, y: 0, width: width, height: height)
-        guard let drawn = image.cgImage(forProposedRect: &rect, context: nil, hints: [.interpolation: NSImageInterpolation.high.rawValue])
-        else { return nil }
+        guard let drawn = picture(CGSize(width: width, height: height)) else { return nil }
         context.interpolationQuality = .high
         context.draw(drawn, in: CGRect(x: 0, y: 0, width: width, height: height))
         let out = NSMutableData()

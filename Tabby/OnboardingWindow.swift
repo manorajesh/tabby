@@ -3,11 +3,14 @@ import AppKit
 /// The first-launch guide: turns on the Safari extension, website access and Safari control,
 /// one step at a time, with each permission's live state. Also reachable from the menu bar.
 final class OnboardingWindow: NSWindowController, NSWindowDelegate {
-    private enum Step: Int, CaseIterable { case welcome, safariExtension, safariControl, profiles, done }
+    enum Step: Int, CaseIterable { case welcome, safariExtension, safariControl, profiles, done }
 
     private let bridge: SafariBridge
     private let onClose: () -> Void
     private var step = Step.welcome
+    /// Whether the page that explains Safari control has been shown: macOS's prompt for it waits
+    /// for that.
+    private(set) var hasReachedSafariControl = false
     private var refreshTask: Task<Void, Never>?
     private var automation = SafariBridge.AutomationState.notAsked
 
@@ -94,6 +97,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
 
     private func show(_ newStep: Step) {
         step = newStep
+        if step.rawValue >= Step.safariControl.rawValue { hasReachedSafariControl = true }
         body.arrangedSubviews.forEach { $0.removeFromSuperview() }
         switch step {
         case .welcome: welcomePage()
@@ -134,7 +138,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
         body.addArrangedSubview(icon)
         body.addArrangedSubview(title("Welcome to tabby"))
         body.addArrangedSubview(text(
-            "Give Safari two of Arc’s shortcuts. Press Control-Tab to return to your last tab "
+            "Give Safari Arc’s shortcuts. Press Control-Tab to return to your last tab "
             + "or Control-1 through Control-9 to switch profiles in place."))
         body.addArrangedSubview(text("Setup takes about a minute.", secondary: true))
     }
@@ -176,7 +180,8 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
         body.addArrangedSubview(symbol("person.2"))
         body.addArrangedSubview(title("Use profiles like Arc spaces"))
         body.addArrangedSubview(text(
-            "If you use Safari profiles, press Control-1 through Control-9 to switch between them. "
+            "If you use Safari profiles, press Control-1 through Control-9 to switch between them, "
+            + "and Control-0 to go back to the one before. "
             + "Your tabs stay open in each profile’s window."))
         body.addArrangedSubview(steps([
             "In Safari Settings → Profiles, enable tabby for each profile you use.",
@@ -186,16 +191,58 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
         body.addArrangedSubview(text("Turning shortcuts off brings back hidden windows.", secondary: true))
     }
 
+    /// The steps whose permission still isn't on. Both can be skipped, so the last page says so.
+    /// While Safari is closed macOS can't say whether tabby may control it: an unknown (nil) answer
+    /// then doesn't count as off.
+    static func missing(extensionOn: Bool, safariControl: Bool?, safariIsOpen: Bool) -> [Step] {
+        (extensionOn ? [] : [.safariExtension]) + (safariControl ?? !safariIsOpen ? [] : [.safariControl])
+    }
+
+    private var missing: [Step] {
+        Self.missing(extensionOn: bridge.extensionEnabled, safariControl: bridge.automationAllowed,
+                     safariIsOpen: SafariBridge.safariStart > 0)
+    }
+    /// What the last page was built with.
+    private var shownMissing: [Step] = []
+
     private func donePage() {
-        body.addArrangedSubview(symbol("checkmark.circle"))
-        body.addArrangedSubview(title("You're all set"))
+        shownMissing = missing
+        body.addArrangedSubview(symbol(missing.isEmpty ? "checkmark.circle" : "exclamationmark.circle"))
+        body.addArrangedSubview(title(missing.isEmpty ? "You're all set" : "Almost there"))
+        if !missing.isEmpty {
+            let list = NSStackView(views: missing.map(missingRow))
+            list.orientation = .vertical
+            list.alignment = .leading
+            body.addArrangedSubview(list)
+        }
         body.addArrangedSubview(text(
             "In Safari, hold Control and press Tab. Press Tab again to move along, Shift-Tab to go back, "
             + "and let go of Control to switch. Esc cancels."))
+        body.addArrangedSubview(text(
+            "As in Arc, Shift-Command-C copies the page's link, and a playing video follows you to other tabs."))
         let login = NSButton(checkboxWithTitle: "Open tabby at login", target: self, action: #selector(toggleLogin(_:)))
         login.state = LoginItem.isEnabled ? .on : .off
         body.addArrangedSubview(login)
         body.addArrangedSubview(text("tabby lives in the menu bar. This guide is there too.", secondary: true))
+    }
+
+    /// What's off and what that costs, with a way back to its page.
+    private func missingRow(_ step: Step) -> NSView {
+        let status = StatusRow()
+        status.set(false, step == .safariExtension ? "The Safari extension is off. Control-Tab needs it."
+                   : "Safari control is off. Switching profiles needs it.")
+        let back = NSButton(title: "Set Up…", target: self, action: #selector(goToStep(_:)))
+        back.bezelStyle = .push
+        back.controlSize = .small
+        back.tag = step.rawValue
+        back.setAccessibilityLabel(step == .safariExtension ? "Set up the Safari extension" : "Set up Safari control")
+        let row = NSStackView(views: [status, back])
+        row.spacing = 10
+        return row
+    }
+
+    @objc private func goToStep(_ sender: NSButton) {
+        if let step = Step(rawValue: sender.tag) { show(step) }
     }
 
     // MARK: Actions and live state
@@ -238,6 +285,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
     }
 
     private func refresh() {
+        if step == .done, missing != shownMissing { return show(.done) }
         let on = bridge.extensionEnabled
         extensionRow.set(on, on ? "Extension is on" : "Extension is off")
         let previews = TabStore.hasReceivedPreview

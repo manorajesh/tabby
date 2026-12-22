@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Installs a published release of tabby to /Applications, replacing whatever build is there (a dev
-# build included), and launches it. Takes a version such as 1.4.2; the latest release by default.
+# build included), and launches it. Takes a version such as 1.12.0; the latest release by default.
+# Versions before 1.11.0 let a debugger attach, and are no longer offered.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,7 +23,7 @@ read -r TAG URL < <(/usr/bin/python3 -I -c '
 import json, sys
 r = json.load(open(sys.argv[1]))
 zips = [a["browser_download_url"] for a in r.get("assets", []) if a["name"].endswith(".zip")]
-if not zips: sys.exit("This release has no zip.")
+if not zips: sys.exit(r["tag_name"] + " has no download: versions before 1.11.0 were withdrawn.")
 print(r["tag_name"], zips[0])' "$WORK/release.json")
 
 echo "Downloading tabby $TAG…"
@@ -32,9 +33,10 @@ ditto -x -k "$WORK/tabby.zip" "$WORK/unzipped"
 APP="$WORK/unzipped/tabby.app"
 
 # Only a release signed by tabby's team, and not a dev build, gets installed.
-codesign --verify --deep --strict "$APP"
-SIGNER=$(codesign -dv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')
-[[ "$SIGNER" == "$TEAM" ]] || { echo "Signed by $SIGNER, not $TEAM: not installing." >&2; exit 1; }
+# The certificate is what counts: anyone can write a team ID into a signature of their own.
+codesign --verify --deep --strict \
+  -R="anchor apple generic and identifier \"dev.mano.tabby\" and certificate leaf[subject.OU] = \"$TEAM\"" "$APP" \
+  || { echo "Not signed by tabby's developer: not installing." >&2; exit 1; }
 CHANNEL=$(/usr/libexec/PlistBuddy -c "Print :TabbyChannel" "$APP/Contents/Info.plist" 2>/dev/null || echo release)
 [[ "$CHANNEL" == release ]] || { echo "$TAG is a $CHANNEL build: not installing." >&2; exit 1; }
 
