@@ -100,6 +100,18 @@ struct TabSearchTests {
         #expect(found(query, in: ["Weather", title]) == [title])
     }
 
+    /// A pasted address, or one typed as it's written.
+    @Test func wholeAddresses() {
+        let long = "https://www.example.com/" + String(repeating: "a/", count: 400)
+        let pages = [OpenTab(title: "Video", url: "https://www.youtube.com/watch?v=abc"), OpenTab(title: "Köln", url: "https://de.wikipedia.org/wiki/K%C3%B6ln"),
+                     OpenTab(title: "Long", url: long)]
+        let search = TabSearch(recent: [], open: pages)
+        for (typed, title) in [("https://www.youtube.com/watch?v=abc", "Video"), ("www.youtube.com", "Video"), ("vid https://youtube.com", "Video"),
+                               ("https://de.wikipedia.org/wiki/K%C3%B6ln", "Köln"), (long, "Long")] {
+            #expect(search.matches(typed).map(\.title) == [title], "\(typed.prefix(60))")
+        }
+    }
+
     /// Half of all sites end in com; and initials in the middle of a headline can be chance.
     @Test func whatIsHardlyMeant() {
         let pages = [OpenTab(title: "Flights", url: "https://www.flights.net/"), OpenTab(title: "Netflix", url: "https://www.netflix.com/"),
@@ -268,6 +280,18 @@ struct TabSearchTests {
     func slash(name: String, key: Int, modifiers: Int) throws {
         let found = try #require(KeyTap.key(typing: "/", on: layout("com.apple.keylayout." + name)))
         #expect(found.key == key && found.modifiers == modifiers)
+    }
+
+    /// W and M are the keys that say so, not where a US keyboard has them; C is too, with Command down.
+    @Test(arguments: [
+        ("US", kVK_ANSI_W, kVK_ANSI_M, kVK_ANSI_C), ("French", kVK_ANSI_Z, kVK_ANSI_Semicolon, kVK_ANSI_C),
+        ("Dvorak", kVK_ANSI_Comma, kVK_ANSI_M, kVK_ANSI_I), ("DVORAK-QWERTYCMD", kVK_ANSI_Comma, kVK_ANSI_M, kVK_ANSI_C),
+    ])
+    func letters(name: String, w: Int, m: Int, c: Int) throws {
+        let layout = try layout("com.apple.keylayout." + name)
+        #expect(KeyTap.key(typing: "w", on: layout)?.key == w)
+        #expect(KeyTap.key(typing: "m", on: layout)?.key == m)
+        #expect(KeyTap.key(typing: "c", held: cmdKey, on: layout)?.key == c)
     }
 
     @Test func thereIsAlwaysASlash() { #expect(KeyTap.key(typing: "/") != nil) }

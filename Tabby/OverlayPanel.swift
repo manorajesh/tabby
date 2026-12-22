@@ -974,7 +974,7 @@ struct CardView: View, Equatable {
 
     private static let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: nil) ?? NSImage()
 
-    /// The favicon, or a globe in the secondary label colour. `symbolStyle` colours a favicon
+    /// The favicon, or a white globe. `symbolStyle` colours a favicon
     /// that is a symbol (the size preview's examples); real favicons keep their colours.
     @ViewBuilder private func icon(_ favicon: NSImage?, symbolStyle: HierarchicalShapeStyle) -> some View {
         if let favicon {
@@ -983,7 +983,8 @@ struct CardView: View, Equatable {
         } else {
             // As an NSImage, the symbol keeps its padding and draws at the same size as before.
             Image(nsImage: Self.globe).resizable().aspectRatio(contentMode: .fit)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(strong ? 1 : 0.7))
+                .textShadow()
         }
     }
 }

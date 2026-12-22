@@ -42,17 +42,24 @@ nonisolated struct SearchText: Sendable {
         self.title = Self.plain(title)
         titleWords = Self.words(in: title.prefix(500))
 
-        var address = url.prefix(500)   // a page can be its own, endless address (data:)
-        let hasSite = address.hasPrefix("https://") || address.hasPrefix("http://")
-        // Every address has these, so they'd match any "t" or "w".
-        for start in ["https://", "http://", "www."] where address.hasPrefix(start) { address.removeFirst(start.count) }
-        let text = Self.plain(address.removingPercentEncoding ?? String(address))
+        let hasSite = url.hasPrefix("https://") || url.hasPrefix("http://")
+        let text = Self.address(url)
         let site = hasSite ? text.prefix { !"/?#".contains($0) } : ""
         self.address = text
         siteLength = site.count
         let ending = site.lastIndex(of: ".").map { site[site.index(after: $0)...] }
         nameLength = ending?.allSatisfy(\.isLetter) == true ? site.count - ending!.count : site.count
         siteWords = Self.words(in: site)
+    }
+
+    /// An address as it's searched; a typed or pasted one becomes the same.
+    static func address(_ text: some StringProtocol) -> String {
+        var address = String(text.prefix(500))   // a page can be its own, endless address (data:)
+        // Every address has these, so they'd match any "t" or "w".
+        for start in ["https://", "http://", "www."] where address.hasPrefix(start) && address.count > start.count {
+            address.removeFirst(start.count)
+        }
+        return plain(address.removingPercentEncoding ?? address)
     }
 
     /// Without case, accents or full-width forms, with straight apostrophes, and with every letter in

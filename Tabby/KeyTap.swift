@@ -134,8 +134,9 @@ final class KeyTap {
         }
         let wantCopyLink = want && Settings.copyLinkShortcut
         if wantCopyLink, copyLinkRefs.isEmpty {
-            copyLinkRefs = [register(kVK_ANSI_C, cmdKey | shiftKey, .copyLink),
-                            register(kVK_ANSI_C, cmdKey | shiftKey | optionKey, .copyMarkdownLink)].compactMap { $0 }
+            let c = Self.key(typing: "c", held: cmdKey)?.key ?? kVK_ANSI_C
+            copyLinkRefs = [register(c, cmdKey | shiftKey, .copyLink),
+                            register(c, cmdKey | shiftKey | optionKey, .copyMarkdownLink)].compactMap { $0 }
         } else if !wantCopyLink, !copyLinkRefs.isEmpty {
             copyLinkRefs.forEach { UnregisterEventHotKey($0) }
             copyLinkRefs = []
@@ -214,7 +215,8 @@ final class KeyTap {
         let keys: [(Int, ID)] = [(kVK_Escape, .escape), (kVK_Return, .enter), (kVK_ANSI_KeypadEnter, .enter),
                                  (kVK_LeftArrow, .left), (kVK_RightArrow, .right), (kVK_UpArrow, .up), (kVK_DownArrow, .down)]
         sessionRefs = keys.compactMap { register($0.0, controlKey, $0.1) }
-        letterRefs = [register(kVK_ANSI_W, controlKey, .close), register(kVK_ANSI_M, controlKey, .mute),
+        letterRefs = [register(Self.key(typing: "w")?.key ?? kVK_ANSI_W, controlKey, .close),
+                      register(Self.key(typing: "m")?.key ?? kVK_ANSI_M, controlKey, .mute),
                       register(kVK_ANSI_KeypadDivide, controlKey, .search)].compactMap { $0 }
         if let slash = Self.key(typing: "/"), let ref = register(slash.key, controlKey | slash.modifiers, .search) {
             letterRefs.append(ref)
@@ -260,15 +262,15 @@ final class KeyTap {
 
     /// The key that types `character` on the keyboard layout in use, and what's held with it: hot
     /// keys go by key, and "/" is Shift-7 in German, say. For a layout without it, the one macOS
-    /// uses for shortcuts there.
-    static func key(typing character: String) -> (key: Int, modifiers: Int)? {
+    /// uses for shortcuts there. `held` is what's down as well: some layouts change with Command.
+    static func key(typing character: String, held: Int = 0) -> (key: Int, modifiers: Int)? {
         for source in [TISCopyCurrentKeyboardLayoutInputSource(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()] {
-            if let source = source?.takeRetainedValue(), let key = key(typing: character, on: source) { return key }
+            if let source = source?.takeRetainedValue(), let key = key(typing: character, held: held, on: source) { return key }
         }
         return nil
     }
 
-    static func key(typing character: String, on source: TISInputSource) -> (key: Int, modifiers: Int)? {
+    static func key(typing character: String, held: Int = 0, on source: TISInputSource) -> (key: Int, modifiers: Int)? {
         guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
         let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
         return data.withUnsafeBytes { bytes in
@@ -277,7 +279,7 @@ final class KeyTap {
                 // The main block only: the keypad's keys come after it.
                 for key in 0...kVK_ANSI_Grave {
                     var dead: UInt32 = 0, length = 0, typed = [UniChar](repeating: 0, count: 4)
-                    UCKeyTranslate(layout, UInt16(key), UInt16(kUCKeyActionDown), UInt32(modifiers >> 8), UInt32(LMGetKbdType()),
+                    UCKeyTranslate(layout, UInt16(key), UInt16(kUCKeyActionDown), UInt32((modifiers | held) >> 8), UInt32(LMGetKbdType()),
                                    OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, typed.count, &length, &typed)
                     if String(utf16CodeUnits: typed, count: length) == character { return (key, modifiers) }
                 }

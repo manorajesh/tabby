@@ -63,7 +63,7 @@ nonisolated struct TabSearch {
     /// If none has the words as typed, other than somewhere in the rest of an address, those they may
     /// have been meant for count too.
     func matches(_ query: String) -> [TabInfo] {
-        let words = SearchText.plain(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        let words = query.split(whereSeparator: \.isWhitespace).map { SearchText.address($0) }.filter { !$0.isEmpty }
         guard !words.isEmpty else { return tabs }
         /// A tab is as good as the word that fits it worst.
         func rank(_ quality: (SearchText, String) -> MatchQuality?) -> [(place: Int, quality: MatchQuality)] {

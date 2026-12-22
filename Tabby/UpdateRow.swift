@@ -157,8 +157,9 @@ enum BugReport {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: SafariBridge.bundleID)
             .flatMap(Bundle.init(url:))?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        let control = safariControl.map { $0 ? "allowed" : "off" } ?? "not asked yet"
+        let control = safariControl.map { $0 ? "allowed" : "off" } ?? "unknown"
         let shortcuts = Settings.profileShortcuts ? "on (\(profileCount) profiles)" : "off"
+        let thumbnails = !Settings.thumbnails ? "off" : Settings.hideThumbnailText ? "on, text hidden" : "on"
         let body = """
         ### What happened?
 
@@ -175,6 +176,7 @@ enum BugReport {
         - Safari \(safari)
         - Safari extension: \(extensionOn ? "on" : "off") · Safari control: \(control) · Profile shortcuts: \(shortcuts)
         - Recent tabs: \(Settings.historySize) · Switcher size: \(Int((Settings.overlayScale * 100).rounded()))% · Animated: \(Settings.animateSwitcher ? "yes" : "no") · Glass: \(Glass.isFallback ? "fallback" : "native") · Copy link: \(Settings.copyLinkShortcut ? "on" : "off") · Clean links: \(Settings.cleanCopiedLinks ? "on" : "off")
+        - Picture in Picture: \(Settings.autoPictureInPicture ? "on" : "off") · Thumbnails: \(thumbnails)
         """
         var components = URLComponents(url: AppInfo.repoURL.appending(path: "issues/new"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "labels", value: "bug"), URLQueryItem(name: "body", value: body)]
