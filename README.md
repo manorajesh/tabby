@@ -32,26 +32,41 @@
   an app in the macOS app switcher. You can also point at a tab, or click it. While the switcher is up,
   tabby briefly turns off Mission Control's Control-arrow shortcuts so the arrows reach it.
   A tab playing sound shows a speaker after its title; press M to mute or unmute the selected tab.
+  Stay on a tab for a moment and its full title and site appear under the cards.
   With VoiceOver on, tabby reads each tab as you move to it.
+- **Press /** with the switcher up to search every open tab of the window, not only the recent ones, by
+  title and address. Let go of Control and type: the order of words, capitals and accents don't matter.
+  Arrows or Tab move, Return or a click switches, Esc or a click elsewhere leaves. The search starts
+  from your recent tabs, then the others in Safari's order. Without Safari control it finds recent tabs only.
 - **Picture in Picture on tab switch**, like Arc: switch away from a tab playing a video (with tabby,
   a click or a new tab) and the video follows you in Picture in Picture; switch back and it returns
   to the page. A minimised or hidden window keeps its video, as does a profile you switch away
   from. Turn it off in Settings → **Picture in Picture on Tab Switch**.
 - **Control-1 through Control-9** switches Safari profiles in place, like Arc spaces.
+  **Control-0** goes back to the profile you were in before; press it again to return.
   [Set up your profiles](#profiles) and choose their order.
 - **Shift-Command-C** copies the current page's URL, like Arc, and a small glass "Copied current URL"
   appears at the top right, lined up under Safari's toolbar buttons. Add Option (**⌥⇧⌘C**) to copy it as a
   Markdown link, `[page title](url)`. Turn both off in Settings → **Copy Link with ⇧⌘C**.
+  Tracking codes such as `utm_source`, `fbclid` and `gclid` are left out of the copy, and the rest of
+  the address stays as it is; to copy it whole, turn off Settings → **Copy Links Without Tracking**.
+- **Shortcuts and Spotlight** have two actions: Switch to Safari Profile, and Copy Current Safari
+  Link (as Markdown too). They need tabby and Safari to be open, and Safari control. If tabby isn't
+  running, the first try may only open it: run the action again.
 - Each window starts with its active tab. New foreground tabs go first. Background tabs go just
-  behind the current tab, newest first. Older tabs already open at startup join when selected.
+  behind the current tab, newest first. After Safari reopens, the tabs you used
+  last follow the ones you have visited since; other tabs already open join when selected.
   The shortcuts apply only while Safari is in front.
 - **Closing a tab** takes you back to the tab you were on before it, not the one next to it.
 - Under the cat in the menu bar, open **Settings** to choose how many tabs to show (2 to 16,
   default 5) and how big the switcher is. While you drag either slider, a live preview with sample
-  tabs shows the result. The switcher wraps into rows to fit your window.
+  tabs shows the result. The switcher wraps into rows to fit your window. The whole menu works from
+  the keyboard: arrows move, Return or Space flips a switch, Left and Right move a slider, and
+  Option with Up or Down reorders profiles (Option with Left or Right when VoiceOver is on).
 - The switcher scales and fades in, its cards coming into focus as the glass forms, and fades out
   the same way. To have it appear and disappear instantly, turn off Settings → **Animate Switcher**.
-  It's always instant when Reduce Motion is on.
+  It's always instant when Reduce Motion is on. With Increase Contrast or Reduce Transparency on, the
+  switcher has a solid background instead of glass.
 
 tabby is a native menu bar app that uses about 25 to 35 MB of memory and no CPU while idle (see
 [Performance](#performance)). It needs no Accessibility or Input Monitoring permission.
@@ -120,6 +135,10 @@ Profile Shortcuts are on by default. Turn them off or quit tabby to show hidden 
 If a shortcut switches desktops, check Mission
 Control shortcuts in System Settings → Keyboard → Keyboard Shortcuts.
 
+**Coming from Arc?** Control-Tab, Control-1 through Control-9, Shift-Command-C and Picture in Picture
+work much as you know them, with Safari profiles in place of spaces. tabby doesn't import
+anything: open your sites in the profile you want them in.
+
 ## Which tabs join history?
 
 - New tabs reported by Safari include Command-T, the plus button, links, script-opened tabs,
@@ -185,9 +204,12 @@ and private tabs never get a thumbnail: their cards show the site's icon.
 | `Tabby/ProfileSwitcher.swift` | Profile order and Safari window switching |
 | `Tabby/SwitchController.swift` | Quick switch vs. switcher |
 | `Tabby/OverlayPanel.swift` | The switcher |
+| `Tabby/TabSearch.swift`, `Tabby/SearchField.swift` | Searching open tabs: matches and their order, the text field |
 | `Tabby/SafariBridge.swift` | Safari permissions, extension messages and window frame |
 | `Tabby/SafariEvents.swift` | Apple Events for tabs and windows on a dedicated serial executor |
 | `Tabby/OnboardingWindow.swift` | Setup guide |
+| `Tabby/LinkCleaner.swift` | Removes tracking codes from copied links |
+| `Tabby/Intents.swift` | Actions for the Shortcuts app and Spotlight |
 | `Tabby/Updater.swift` | Checks GitHub for releases, verifies and installs them |
 
 The switcher's glass matches the macOS app switcher by using two private AppKit details: a glass
@@ -213,7 +235,8 @@ Nothing tabby learns about your tabs leaves your Mac. What it has access to, and
 
 - **The extension** can read every page (Safari asks you to allow this, and the switcher works
   without it, showing titles only). It uses that for three things: a picture of the current page
-  for the switcher, the page's icon, and Picture in Picture.
+  for the switcher, the page's icon, and Picture in Picture. With Picture in Picture off, no tabby
+  script is loaded into newly opened pages.
 - **Thumbnails** show a page's layout, pictures and colours with every word painted over: the
   extension's helper finds the text (with Apple's Vision, on your Mac) and draws a bar in its
   place before anything is saved, so nothing written on a page is kept. They are stored at the
@@ -233,8 +256,11 @@ Nothing tabby learns about your tabs leaves your Mac. What it has access to, and
   sites they are, and tabby ignores and deletes a file there that it didn't seal. Encrypting costs
   about a quarter of a millisecond per file.
 - **When Safari quits**, tabby deletes the thumbnails and the list of tabs (if tabby isn't running
-  then, the next time it opens). What stays is a small file per profile, without tabs, and the
-  site icons, which go after 30 days without use.
+  then, the next time it opens). What stays is a small file per profile, without tabs, the site
+  icons, which go after 30 days without use, and, so that Control-Tab still knows the tabs you used
+  last when Safari reopens, up to 16 of them per profile as salted hashes of their addresses: never
+  the addresses, never a private window's, encrypted like the rest, deleted once the profile's
+  windows are back and not used after 7 days.
 - **Site icons** are fetched inside Safari, without cookies, from the web only: tabby
   refuses an icon address that names your Mac or your local network, unless the page is there too.
   It can't tell when a public address leads to a local one. The helper, which is sandboxed, draws
@@ -244,6 +270,8 @@ Nothing tabby learns about your tabs leaves your Mac. What it has access to, and
   permission would also allow running scripts in pages, which tabby's app never does. Releases are
   signed with a development certificate, not notarized, and don't
   allow a debugger to attach.
+- **Searching** with / asks Safari for the titles and addresses of the window's tabs. They are kept in
+  memory while the search is open, and never written down.
 - **The network**: about once a day tabby asks GitHub whether there's a new release (Settings → **Check
   for Updates Daily**). Updates come only from this project's releases on GitHub, signed by the
   same developer as the copy you have.
@@ -276,8 +304,8 @@ like CPU is from 1.2.0, before Picture in Picture, profile shortcuts and hidden 
   A picture that hasn't changed since the tab's last one isn't sent to the helper again (20 switches
   between two unchanged tabs: 0.06 s of its CPU time instead of 0.41 s), and a tab that is still
   loading isn't captured until it has loaded.
-- **Picture in Picture.** Its script is in every page and frame, where it takes about 0.2 MB, and waits
-  for a video to play.
+- **Picture in Picture.** While it is on, its script is in every page and frame, where it takes about
+  0.2 MB, and waits for a video to play. Turned off, new pages don't get it.
 - **Page loads (1.12.0).** On an idle Mac, a local test page took 116 ms to load with tabby and
   115 ms with a blank extension in its place; one with twelve embedded frames took 228 and 221 ms.
   Both differences are inside the spread between runs, as is the longest hitch in the two seconds
