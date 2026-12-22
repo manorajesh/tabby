@@ -80,7 +80,8 @@ function flush() {
             const t = tabs.get(id);
             if (!t) continue;
             if (t.incognito) isPrivate = true;
-            list.push({ id: t.id, title: t.title || "", url: t.url || "", index: t.index,
+            // A page can cut its title in the middle of an emoji, and Safari sends no message with half a one.
+            list.push({ id: t.id, title: (t.title || "").toWellFormed(), url: t.url || "", index: t.index,
                         icon: iconFor(t) || null, audible: !!t.audible, muted: !!t.muted });
             if (list.length === MAX_TABS) break;
         }
@@ -89,11 +90,13 @@ function flush() {
     const message = { type: "state", focusedWindowId, focusedAt, windows, version: VERSION };
     const body = JSON.stringify(message);
     if (body !== lastState) {
+        // At once, not when it's stored: a quick switch there and back has to be sent as well.
+        lastState = body;
         send(message).then((reply) => {
             // Refused, the handler has asked tabby for its key, and the state goes again with the
             // hello that brings it. If tabby isn't running, that comes when it starts.
             refused = reply?.stored === false;
-            if (reply && !refused) lastState = body;
+            if ((!reply || refused) && lastState === body) lastState = null;
         });
     }
     loadIcons(windows);
@@ -288,7 +291,7 @@ function takePiP(on) {
     const changed = on !== autoPiP;
     autoPiP = on;
     pipWork = pipWork.then(registerPiP);
-    // Turned off, a page is told no when it's hidden: it asks every time unless it was told no before.
+    // Turned off, a page is told no when it's hidden: it asks every time.
     if (changed && on) pipChanged();
 }
 
@@ -404,6 +407,8 @@ async function loadIcons(windows) {
         if (file) icons.set(url, file); else iconFailed(url);
         iconsLoading.delete(url);
     }));
+    // The last private window may have closed meanwhile.
+    if ([...wanted.values()].includes(true)) forgetPrivateIconsIfDone();
     scheduleFlush();
 }
 
