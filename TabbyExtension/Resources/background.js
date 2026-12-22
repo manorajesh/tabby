@@ -3,6 +3,7 @@
 //
 // Start with each window’s active tab, then track creations and activations. Background
 // tabs join just behind the current one. Closing the current tab goes back in history.
+// After Safari restarts, the tabs used last time follow (see "the last session's tabs").
 "use strict";
 
 const APP_ID = "dev.mano.tabby";
@@ -133,6 +134,7 @@ function remember(tab) {
     const url = tab.url ?? "";
     // Safari never fills in favIconUrl; keep the icon read from the page while the tab stays on that site.
     const keepIcon = prev.url && hostOf(prev.url) === hostOf(url);
+    if (url !== prev.url) matchSoon();
     if (!keepIcon) clearTimeout(prev.probeTimer);
     tabs.set(tab.id, {
         id: tab.id,
@@ -247,7 +249,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
     return Promise.resolve({ pip: autoPiP && !muted && switched });
 });
 
-// Pages playing video ask again after the setting or a tab's mute changes.
+// Pages playing video ask again after the setting is turned on or a tab's mute changes.
 const PIP_CHANGED = `document.dispatchEvent(new Event("tabby:pip-changed"))`;
 function pipChanged(tabId) {
     const notify = (id) => browser.tabs.executeScript(id, { code: PIP_CHANGED, allFrames: true }).catch(() => {});
@@ -255,12 +257,47 @@ function pipChanged(tabId) {
     browser.tabs.query({}).then((all) => all.forEach((t) => notify(t.id)), () => {});
 }
 
+// The script is in pages only while the setting is on. Safari keeps the registration when it quits
+// (and forgets it when the extension is updated), so the first pages of a session have it too.
+const PIP_SCRIPT = { id: "pip", js: ["pip.js"], matches: ["<all_urls>"], allFrames: true,
+                     runAt: "document_start", persistAcrossSessions: true };
+let pipByHand = false;     // Safari wouldn't register it: each page gets it once it has loaded
+
+function injectPiP(tabId) {
+    return browser.tabs.executeScript(tabId, { file: "pip.js", allFrames: true, runAt: "document_start" }).catch(() => {});
+}
+
+async function registerPiP() {
+    const on = autoPiP, ids = [PIP_SCRIPT.id];
+    pipByHand = false;
+    try {
+        const registered = (await browser.scripting.getRegisteredContentScripts({ ids })).length > 0;
+        if (registered === on) return;
+        if (on) await browser.scripting.registerContentScripts([PIP_SCRIPT]);
+        else await browser.scripting.unregisterContentScripts({ ids });
+    } catch {
+        pipByHand = on;
+    }
+    if (!on) return;           // open pages keep the script until they reload, and are told no
+    try { for (const t of await browser.tabs.query({})) injectPiP(t.id); } catch { /* the next pages have it */ }
+}
+
+// One at a time, each with the setting as it is by then.
+let pipWork = Promise.resolve();
+function takePiP(on) {
+    const changed = on !== autoPiP;
+    autoPiP = on;
+    pipWork = pipWork.then(registerPiP);
+    // Turned off, a page is told no when it's hidden: it asks every time unless it was told no before.
+    if (changed && on) pipChanged();
+}
+
 // The handler keeps what tabby last told it: a profile whose first window opens later starts here.
 async function loadSettings() {
     const reply = await send({ type: "settings" });
     if (settingsKnown) return; // tabby itself was quicker
     settingsKnown = true;
-    if (typeof reply?.autoPiP === "boolean") autoPiP = reply.autoPiP;
+    if (typeof reply?.autoPiP === "boolean") takePiP(reply.autoPiP);
     if (typeof reply?.thumbnails === "boolean") thumbnails = reply.thumbnails;
     if (Array.isArray(reply?.noThumbnails)) takeSites(reply.noThumbnails);
 }
@@ -409,8 +446,16 @@ function forgetPrivateIconsIfDone() {
 
 function listFor(windowId) {
     let ids = mru.get(windowId);
-    if (!ids) { ids = []; mru.set(windowId, ids); }
+    if (!ids) {
+        if (windowId >= 0 && !hasWindow()) restoringSince = Date.now();
+        ids = [];
+        mru.set(windowId, ids);
+    }
     return ids;
+}
+
+function hasWindow() {
+    return [...mru.keys()].some((id) => id >= 0);
 }
 
 function detach(tabId, windowId) {
@@ -421,6 +466,7 @@ function detach(tabId, windowId) {
 }
 
 function touch(windowId, tabId) {
+    unvisited.delete(tabId);
     detach(tabId, windowId);
     listFor(windowId).unshift(tabId);
     const t = tabs.get(tabId);
@@ -439,7 +485,74 @@ function join(tab) {
         captureOnArrival(tab.windowId, tab.id);
     } else {
         ids.splice(1, 0, tab.id);
+        // Safari may still be opening the last session's tabs. One with an opener is the user's.
+        if (tab.openerTabId == null && Date.now() - restoringSince < RESTORING_MS) unvisited.add(tab.id);
     }
+    scheduleFlush();
+}
+
+// ---------- the last session's tabs ----------
+// After Safari restarts, or this page does, only each window's current tab counts as visited. tabby
+// knows which tabs were used before, and says so with its first hello, as salted hashes of their
+// addresses, most recent first. The ones that are open again follow the tabs visited since.
+
+const RESTORING_MS = 15000;    // Safari may take this long to open every tab, or to know its address
+let restoringSince = 0;        // when the profile got its first window, which can be long after this page
+let lastSession;               // { salt, hashes, known: address -> its hash }; null once it's done with
+const unvisited = new Set();   // tabs in the history that nobody has selected in this session
+let matchTimer = null;
+
+function takeLastSession(recent) {
+    // Without a window there's nothing to match yet: tabby sends the list again once there is one.
+    if (lastSession !== undefined || !recent || !profile || !hasWindow()) return;
+    const mine = recent[profile];
+    lastSession = null;
+    if (typeof mine?.salt !== "string" || !Array.isArray(mine.tabs) || !globalThis.crypto?.subtle) return;
+    lastSession = { salt: mine.salt, hashes: mine.tabs, known: new Map() };
+    setTimeout(() => { lastSession = null; unvisited.clear(); }, RESTORING_MS);
+    matchSoon();
+}
+
+function matchSoon() {
+    if (lastSession && !matchTimer) matchTimer = setTimeout(matchLastSession, 30);
+}
+
+async function hashOf(text) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return [...new Uint8Array(digest, 0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function matchLastSession() {
+    matchTimer = null;
+    const session = lastSession;
+    if (!session) return;
+    const { salt, known } = session, urls = new Set();
+    for (const t of tabs.values()) if (t.url && !t.incognito && !known.has(t.url)) urls.add(t.url);
+    await Promise.all([...urls].map(async (url) => known.set(url, await hashOf(salt + url))));
+    if (lastSession !== session) return;
+    for (const [windowId, ids] of mru) if (windowId >= 0) putBack(windowId, ids, session);
+}
+
+function putBack(windowId, ids, { hashes, known }) {
+    const visited = (t) => ids.includes(t.id) && !unvisited.has(t.id);
+    // Of tabs with one address, a visited one stands for it first, then the leftmost.
+    const open = [...tabs.values()].filter((t) => t.windowId === windowId && !t.incognito && known.has(t.url))
+        .sort((a, b) => visited(b) - visited(a) || a.index - b.index);
+    const found = [];
+    for (const hash of hashes) {
+        const i = open.findIndex((t) => known.get(t.url) === hash);
+        if (i === -1) continue;
+        const [t] = open.splice(i, 1);
+        if (!visited(t)) found.push(t.id);
+    }
+    // Tabs Safari has opened again but nobody used come last.
+    const others = ids.filter((id) => !found.includes(id));
+    const front = others.filter((id) => !unvisited.has(id));
+    const next = [...front, ...found.slice(0, Math.max(0, MAX_TABS - front.length)),
+                  ...others.filter((id) => unvisited.has(id))];
+    if (next.join() === ids.join()) return;
+    for (const id of found) unvisited.add(id);
+    ids.splice(0, ids.length, ...next);
     scheduleFlush();
 }
 
@@ -605,6 +718,7 @@ browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
     closing.delete(windowId);
     // Safari's neighbour after a close; tabby is switching back to `target` instead.
     if (pending && Date.now() < pending.until && tabId !== pending.target) return;
+    unvisited.delete(tabId);
     // A newer activation takes precedence over an in-flight creation snapshot.
     const refresh = refreshes.get(windowId);
     if (refresh) { refresh.joinedId = null; refresh.reconcile = false; }
@@ -640,6 +754,7 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
     if ("mutedInfo" in change) pipChanged(tabId);
     if (change.status === "complete") {
         probeIcon(tabId, true);
+        if (pipByHand) injectPiP(tabId);
         if (tab.active) scheduleCapture(tab.windowId, tabId, 150);
         // Without tabby no picture is taken: at least the last page's doesn't stay.
         if (tabbyGone() && !tabs.get(tabId).bare) drop(tabId);
@@ -819,11 +934,9 @@ async function onAppMessage(message) {
             for (const t of tabs.values()) if (withoutThumbnail(t.url)) drop(t.id);
         }
         settingsKnown = true;
-        if (typeof info.autoPiP === "boolean" && info.autoPiP !== autoPiP) {
-            autoPiP = info.autoPiP;
-            pipChanged();
-        }
+        if (typeof info.autoPiP === "boolean") takePiP(info.autoPiP);
         await send({ type: "key", key: info.key, names: info.names, autoPiP, thumbnails, hideText, noThumbnails });
+        takeLastSession(info.recent);   // the reply above says which profile this is
         // Anything the handler couldn't store before can be stored now, and thumbnails are taken
         // afresh: tabby deletes them when their settings change.
         captured.clear();

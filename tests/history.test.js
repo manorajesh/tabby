@@ -6,7 +6,7 @@ const source = require("node:fs").readFileSync(__dirname + "/../TabbyExtension/R
 const tab = (id, active = false, windowId = 1) => ({ id, windowId, active, index: id - 1 });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function setup(native = () => undefined) {
+async function setup(native = () => undefined, { initial = [tab(1, true), tab(2)], scripting } = {}) {
     const events = {};
     function api(name) {
         return new Proxy({}, { get(obj, key) {
@@ -15,10 +15,9 @@ async function setup(native = () => undefined) {
         } });
     }
     const tabs = api("tabs"), windows = api("windows");
-    const initial = [tab(1, true), tab(2)];
     const updates = [], sent = [], timeouts = [];
     let state;
-    windows.getAll = async () => [{ id: 1, tabs: initial, focused: true }];
+    windows.getAll = async () => initial.length ? [{ id: 1, tabs: initial, focused: true }] : [];
     tabs.query = async () => [];
     tabs.update = async id => updates.push(id);
     const runtime = {
@@ -26,7 +25,7 @@ async function setup(native = () => undefined) {
         onMessage: { addListener(fn) { events["runtime.onMessage"] = fn; } },
         async sendNativeMessage(_, message) { sent.push(message); if (message.type === "state") state = message; return native(message); },
     };
-    const ctx = vm.createContext({ URL, browser: { tabs, windows, runtime }, setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
+    const ctx = vm.createContext({ URL, crypto, TextEncoder, browser: { tabs, windows, runtime, scripting }, setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
                                   clearTimeout() {}, Date });
     vm.runInContext(source, ctx);
     await settle();
@@ -164,10 +163,15 @@ test("the background answers pip.js with the setting and the tab's mute state", 
     assert.equal((await hidden({ id: 1, active: true, mutedInfo: { muted: false } })).pip, false);   // window minimised or hidden
     assert.equal(events["runtime.onMessage"]({ type: "other" }, {}), undefined);
     tabs.query = async () => [tab(1, true), tab(2)];
-    events["port.onMessage"]({ name: "hello", userInfo: { autoPiP: false, thumbnails: true, key: "k", names: "n" } });
-    await settle(); await settle();
+    const set = async (autoPiP) => {
+        events["port.onMessage"]({ name: "hello", userInfo: { autoPiP, thumbnails: true, key: "k", names: "n" } });
+        await settle(); await settle();
+    };
+    await set(false);
     assert.equal((await ask({ id: 1, mutedInfo: { muted: false } })).pip, false);
-    assert.deepEqual(told.map(t => t[0]), [1, 2]);   // open pages hear the setting changed
+    assert.deepEqual(told, []);                      // open pages are told no as they're hidden
+    await set(true);
+    assert.deepEqual(told.filter(t => t[1]).map(t => t[0]), [1, 2]);   // one told no before asks again
 });
 
 // pip.js in a fake page: one video, visibility flipped by hand.
@@ -783,4 +787,209 @@ test("a page loaded while tabby is closed doesn't keep the last page's picture",
     load();
     timeouts.filter(t => t.ms === 30).forEach(t => t.fn());
     assert.deepEqual(sent.filter(m => m.type === "drop").map(m => Array.from(m.tabIds)), [[1]]);
+});
+
+// ---------- the last session's tabs ----------
+
+const at = (name, id, active = false, windowId = 1) => ({ ...tab(id, active, windowId), url: `https://${name}.example/` });
+const hashOf = (salt, name) => require("node:crypto").createHash("sha256").update(`${salt}https://${name}.example/`).digest("hex").slice(0, 32);
+const recent = (...names) => ({ work: { salt: "c2FsdA==", tabs: names.map(name => hashOf("c2FsdA==", name)) } });
+async function session(...initial) {
+    const s = await setup(() => ({ profile: "work", stored: true }), { initial });
+    s.hello = (recent) => s.events["port.onMessage"]({ name: "hello", userInfo: { key: "k", names: "n", recent } });
+    const due = (ms) => s.timeouts.filter(t => t.ms === ms && !t.done && (t.done = true));
+    s.match = async () => { for (const t of due(30)) await t.fn(); };
+    s.later = () => due(15000).forEach(t => t.fn());
+    return s;
+}
+
+test("after a restart the last session's tabs follow the visited ones, in their order, once", async () => {
+    const s = await session(at("a", 1, true), at("b", 2), at("c", 3), at("d", 4), at("e", 5));
+    s.activate(4);
+    await s.hello(recent("c", "a", "closed", "d", "b"));
+    await s.match();
+    assert.deepEqual(s.ids(), [4, 1, 3, 2]);
+    s.activate(2);
+    await s.hello(recent("e", "c"));                 // a setting changed
+    await s.match();
+    assert.deepEqual(s.ids(), [2, 4, 1, 3]);
+});
+
+test("another profile's tabs, a malformed list and a hello without one change nothing", async () => {
+    for (const list of [undefined, { home: recent("b").work }, { work: { tabs: ["x"] } }, { work: { salt: "s", tabs: "x" } }]) {
+        const s = await session(at("a", 1, true), at("b", 2));
+        await s.hello(list);
+        await s.match();
+        assert.deepEqual(s.ids(), [1]);
+    }
+    // A hello without a list doesn't use up the turn.
+    const s = await session(at("a", 1, true), at("b", 2));
+    await s.hello();
+    await s.hello(recent("b"));
+    await s.match();
+    assert.deepEqual(s.ids(), [1, 2]);
+});
+
+test("tabs with one address are taken once each, a visited one first", async () => {
+    const s = await session(at("a", 1), at("a", 2, true), at("a", 3), at("b", 4));
+    await s.hello(recent("a", "b"));
+    await s.match();
+    assert.deepEqual(s.ids(), [2, 4]);
+    const twice = await session(at("b", 1, true), at("a", 2), at("a", 3), at("a", 4));
+    await twice.hello(recent("a", "a"));
+    await twice.match();
+    assert.deepEqual(twice.ids(), [1, 2, 3]);
+});
+
+test("private tabs are never matched, and the history keeps its limit", async () => {
+    const names = Array.from({ length: 20 }, (_, i) => `n${i + 1}`);
+    const s = await session(...names.map((name, i) => at(name, i + 1, i === 0)));
+    s.events["windows.onCreated"]({ id: 8, tabs: [{ ...at("n1", 30, true, 8), incognito: true }] });
+    s.run(`remember({ id: 31, windowId: 8, index: 1, url: "https://n2.example/", incognito: true })`);
+    await s.hello(recent(...names));
+    await s.match();
+    assert.deepEqual(s.run("[...mru.get(1)].join()"), names.slice(0, 16).map((_, i) => i + 1).join());
+    assert.deepEqual(s.ids(8), [30]);
+});
+
+test("tabs Safari opens late find their place for a while, then the list is forgotten", async () => {
+    const s = await session(at("a", 1, true), at("c", 3));
+    s.create(at("e", 5));                            // Safari is still opening them
+    await s.hello(recent("b", "c", "d", "e"));
+    await s.match();
+    assert.deepEqual(s.ids(), [1, 3, 5]);
+    s.create({ ...tab(4), url: "" });                // its address isn't known yet
+    s.create(at("b", 2));
+    s.create({ ...at("x", 6), openerTabId: 1 });     // the user's own, not in the list
+    await s.match();
+    assert.deepEqual(s.ids(), [1, 6, 2, 3, 5, 4]);
+    s.activate(3);
+    s.events["tabs.onUpdated"](4, { url: at("d", 4).url }, at("d", 4));
+    await s.match();
+    assert.deepEqual(s.ids(), [3, 1, 6, 2, 4, 5]);   // 3 was selected since: it stays in front
+    s.create({ ...at("b", 7), openerTabId: 3 });     // a link the user opened stays where it is, and
+    await s.match();                                 // stands for the old tab with its address
+    assert.deepEqual(s.ids(), [3, 7, 1, 6, 4, 5, 2]);
+    await s.hello(recent("b"));
+    await s.match();
+    s.later();
+    assert.equal(s.run("lastSession"), null);
+    s.create(at("e", 8));
+    assert.equal(s.run("matchTimer"), null);
+    assert.deepEqual(s.ids(), [3, 8, 7, 1, 6, 4, 5, 2]);
+});
+
+test("many tabs nobody has used since don't push out the ones used last", async () => {
+    const s = await session(at("n1", 1, true));
+    const names = Array.from({ length: 25 }, (_, i) => `n${i + 1}`);
+    s.events["windows.onCreated"]({ id: 1, tabs: names.map((name, i) => at(name, i + 1, i === 0)) });
+    await s.hello(recent("n1", "n3", "n5", "n7", "n9"));
+    await s.match();
+    assert.deepEqual(s.ids(), [1, 3, 5, 7, 9, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15]);
+});
+
+test("a profile without a window waits for the list until it has one", async () => {
+    const s = await session();
+    await s.hello(recent("c", "b"));
+    s.later();
+    s.run("Date = class extends Date { static now() { return super.now() + 60000; } }");
+    s.events["windows.onCreated"]({ id: 1, tabs: [at("a", 1, true), at("b", 2), at("c", 3), at("d", 4)] });
+    await s.hello(recent("c", "b"));                 // tabby sends it again once the window is reported
+    await s.match();
+    assert.deepEqual(s.ids(), [1, 3, 2, 4]);
+});
+
+test("a tab closed while the list is matched isn't put back", async () => {
+    const s = await session(at("a", 1, true), at("b", 2), at("c", 3));
+    await s.hello(recent("b", "c"));
+    const matching = s.match();
+    s.events["tabs.onRemoved"](2, { windowId: 1 });
+    await matching;
+    assert.deepEqual(s.ids(), [1, 3]);
+});
+
+// ---------- registering pip.js ----------
+
+// Safari's side: what is registered outlives the background page.
+function scripts(kept = []) {
+    return { kept, calls: [],
+        async getRegisteredContentScripts({ ids }) { return this.kept.filter(s => ids.includes(s.id)); },
+        async registerContentScripts(list) {
+            this.calls.push("on");
+            if (list.some(s => this.kept.some(k => k.id === s.id))) throw new Error("Duplicate ID");
+            this.kept.push(...list);
+        },
+        async unregisterContentScripts({ ids }) { this.calls.push("off"); this.kept = this.kept.filter(s => !ids.includes(s.id)); } };
+}
+async function pip(scripting, autoPiP) {
+    const s = await setup(() => ({ autoPiP }), { scripting });
+    s.injected = [];
+    s.tabs.query = async () => [tab(1, true), tab(2)];
+    s.tabs.executeScript = async (id, { file }) => { if (file) s.injected.push(id); return []; };
+    s.set = async (on) => { s.events["port.onMessage"]({ name: "hello", userInfo: { key: "k", names: "n", autoPiP: on } }); await s.done(); };
+    s.done = async () => { for (let i = 0; i < 5; i++) await settle(); };
+    return s;
+}
+
+test("pip.js is registered while the setting is on, once, and put in the pages already open", async () => {
+    const scripting = scripts();
+    const first = await pip(scripting, false);
+    await first.done();
+    assert.deepEqual(scripting.calls, []);
+    await first.set(true);
+    await first.set(true);
+    assert.deepEqual(scripting.calls, ["on"]);
+    assert.deepEqual(first.injected, [1, 2]);
+    const { js, matches, allFrames, runAt } = scripting.kept[0];
+    assert.deepEqual([[...js], [...matches], allFrames, runAt], [["pip.js"], ["<all_urls>"], true, "document_start"]);
+    // Safari restarts: it's still there, and nothing is injected.
+    const second = await pip(scripting, true);
+    await second.done();
+    assert.deepEqual([scripting.calls, second.injected], [["on"], []]);
+    await second.set(false);
+    assert.deepEqual([scripting.calls, scripting.kept, second.injected], [["on", "off"], [], []]);
+    // Two changes at once end as the last one says.
+    second.set(true); second.set(false);
+    await second.set(true);
+    assert.equal(scripting.kept.length, 1);
+    // Turned off while this profile wasn't running.
+    await (await pip(scripting, false)).done();
+    assert.deepEqual(scripting.kept, []);
+});
+
+test("an answer without the setting leaves the registration alone", async () => {
+    const scripting = scripts([{ id: "pip" }]);
+    await (await pip(scripting, undefined)).done();
+    assert.deepEqual(scripting.calls, []);
+});
+
+test("where Safari can't register it, each page gets pip.js once it has loaded", async () => {
+    const s = await pip(undefined, false);
+    const load = () => s.events["tabs.onUpdated"](1, { status: "complete" }, { ...tab(1, true), status: "complete" });
+    load();
+    assert.deepEqual(s.injected, []);
+    await s.set(true);
+    assert.deepEqual(s.injected, [1, 2]);
+    load();
+    assert.deepEqual(s.injected, [1, 2, 1]);
+    await s.set(false);
+    load();
+    assert.deepEqual(s.injected, [1, 2, 1]);
+});
+
+test("pip.js: put in a page a second time, it does nothing", () => {
+    let listeners = 0;
+    const add = () => { listeners++; };
+    const ctx = vm.createContext({ document: { addEventListener: add }, addEventListener: add });
+    vm.runInContext(pipSource, ctx);
+    const once = listeners;
+    vm.runInContext(pipSource, ctx);
+    assert.ok(once > 0);
+    assert.equal(listeners, once);
+});
+
+test("the manifest names no script for every page, and asks for no more sites than before", () => {
+    const manifest = JSON.parse(require("node:fs").readFileSync(__dirname + "/../TabbyExtension/Resources/manifest.json", "utf8"));
+    assert.equal(manifest.content_scripts, undefined);
+    assert.deepEqual(manifest.permissions, ["tabs", "nativeMessaging", "scripting", "<all_urls>"]);
 });
