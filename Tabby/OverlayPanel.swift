@@ -669,10 +669,12 @@ struct SwitcherCard: Equatable, Identifiable {
     var favicon: NSImage?
     var audible = false
     var muted = false
+    var isInOtherWindow = false
 
     init(tab: TabInfo, thumbnail: Thumbnail?, favicon: NSImage?) {
         let label = tab.title.isEmpty ? (URL(string: tab.url)?.host() ?? tab.url) : tab.title
         id = tab.id
+        isInOtherWindow = tab.otherWindow != nil
         title = label.isEmpty || label == "about:blank" ? "New Tab" : label
         site = Settings.site(of: tab.url)
         if let site, Settings.site(of: title.contains("://") ? title : "https://" + title) == site { self.site = nil }
@@ -683,7 +685,7 @@ struct SwitcherCard: Equatable, Identifiable {
     }
 
     /// What VoiceOver reads for the card.
-    var spoken: String { title + (muted ? ", muted" : audible ? ", playing audio" : "") }
+    var spoken: String { title + (muted ? ", muted" : audible ? ", playing audio" : "") + (isInOtherWindow ? ", in another window" : "") }
 
     /// The card's name for assistive apps, which can press it.
     func accessibilityLabel(selected: Bool) -> String {
@@ -693,6 +695,7 @@ struct SwitcherCard: Equatable, Identifiable {
     static func == (a: Self, b: Self) -> Bool {
         a.id == b.id && a.title == b.title && a.site == b.site && a.thumbnail === b.thumbnail
             && a.favicon === b.favicon && a.audible == b.audible && a.muted == b.muted
+            && a.isInOtherWindow == b.isInOtherWindow
     }
 }
 
@@ -859,7 +862,7 @@ struct SelectionCaption: View {
 
     var body: some View {
         let m = layout.metrics
-        let text = card.site.map { "\(card.title) · \($0)" } ?? card.title
+        let text = [card.title, card.site, card.isInOtherWindow ? "other window" : nil].compactMap(\.self).joined(separator: " · ")
         ZStack {
             Text(text)
                 .font(.system(size: m.fontSize))
@@ -974,7 +977,7 @@ struct CardView: View, Equatable {
 
     private static let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: nil) ?? NSImage()
 
-    /// The favicon, or a globe in the secondary label colour. `symbolStyle` colours a favicon
+    /// The favicon, or a white globe. `symbolStyle` colours a favicon
     /// that is a symbol (the size preview's examples); real favicons keep their colours.
     @ViewBuilder private func icon(_ favicon: NSImage?, symbolStyle: HierarchicalShapeStyle) -> some View {
         if let favicon {
@@ -983,7 +986,8 @@ struct CardView: View, Equatable {
         } else {
             // As an NSImage, the symbol keeps its padding and draws at the same size as before.
             Image(nsImage: Self.globe).resizable().aspectRatio(contentMode: .fit)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(strong ? 1 : 0.7))
+                .textShadow()
         }
     }
 }

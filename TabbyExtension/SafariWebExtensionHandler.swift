@@ -159,6 +159,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
                 try? FileManager.default.removeItem(at: file)
             }
         }
+        Shared.postDarwin(Shared.thumbsChangedNote)
     }
 
     // MARK: Icons

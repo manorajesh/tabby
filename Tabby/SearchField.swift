@@ -29,6 +29,8 @@ final class SearchField: NSPanel, NSTextFieldDelegate {
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         self.level = level
         collectionBehavior = behavior
+        // White text, whatever the system's appearance: what's selected has to be dark.
+        appearance = NSAppearance(named: .darkAqua)
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false

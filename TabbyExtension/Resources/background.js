@@ -80,8 +80,10 @@ function flush() {
             const t = tabs.get(id);
             if (!t) continue;
             if (t.incognito) isPrivate = true;
-            list.push({ id: t.id, title: t.title || "", url: t.url || "", index: t.index,
-                        icon: iconFor(t) || null, audible: !!t.audible, muted: !!t.muted });
+            // A page can cut its title in the middle of an emoji, and Safari sends no message with half a one.
+            list.push({ id: t.id, title: (t.title || "").toWellFormed(), url: t.url || "", index: t.index,
+                        icon: iconFor(t) || null, audible: !!t.audible, muted: !!t.muted,
+                        ...(t.pinned && { pinned: true }) });
             if (list.length === MAX_TABS) break;
         }
         windows.push(isPrivate ? { id: windowId, tabs: list, private: true } : { id: windowId, tabs: list });
@@ -89,11 +91,13 @@ function flush() {
     const message = { type: "state", focusedWindowId, focusedAt, windows, version: VERSION };
     const body = JSON.stringify(message);
     if (body !== lastState) {
+        // At once, not when it's stored: a quick switch there and back has to be sent as well.
+        lastState = body;
         send(message).then((reply) => {
             // Refused, the handler has asked tabby for its key, and the state goes again with the
             // hello that brings it. If tabby isn't running, that comes when it starts.
             refused = reply?.stored === false;
-            if (reply && !refused) lastState = body;
+            if ((!reply || refused) && lastState === body) lastState = null;
         });
     }
     loadIcons(windows);
@@ -146,6 +150,7 @@ function remember(tab) {
         incognito: tab.incognito ?? prev.incognito ?? false,
         audible: tab.audible ?? prev.audible ?? false,
         muted: tab.mutedInfo?.muted ?? prev.muted ?? false,
+        pinned: tab.pinned ?? prev.pinned ?? false,
         loading: tab.status ? tab.status === "loading" : (prev.loading ?? false),
         // tabby's own notes about the tab.
         icon: (keepIcon && prev.icon) || null,            // the icon file its card shows
@@ -288,7 +293,7 @@ function takePiP(on) {
     const changed = on !== autoPiP;
     autoPiP = on;
     pipWork = pipWork.then(registerPiP);
-    // Turned off, a page is told no when it's hidden: it asks every time unless it was told no before.
+    // Turned off, a page is told no when it's hidden: it asks every time.
     if (changed && on) pipChanged();
 }
 
@@ -404,6 +409,8 @@ async function loadIcons(windows) {
         if (file) icons.set(url, file); else iconFailed(url);
         iconsLoading.delete(url);
     }));
+    // The last private window may have closed meanwhile.
+    if ([...wanted.values()].includes(true)) forgetPrivateIconsIfDone();
     scheduleFlush();
 }
 
@@ -607,24 +614,20 @@ async function seed() {
     if (tab) scheduleCapture(active.id, tab.id, 400);
 }
 
-// ---------- sound ----------
-// Safari reports which tabs are playing sound and which are muted, but sends no update when that
+// ---------- sound and pins ----------
+// Safari reports which tabs are playing sound, muted or pinned, but sends no update when that
 // changes: tabby asks at the start of each switch instead (with the "capture" command), so nothing
 // runs in between.
 
 async function refreshAudible() {
     try {
         const now = new Map((await browser.tabs.query({})).map((t) => [t.id, t]));
-        let changed = false;
         for (const t of tabs.values()) {
-            const audible = !!now.get(t.id)?.audible;
-            const muted = !!now.get(t.id)?.mutedInfo?.muted;
-            if (!!t.audible === audible && !!t.muted === muted) continue;
-            t.audible = audible;
-            t.muted = muted;
-            if (inTop(t.id)) changed = true;
+            t.audible = !!now.get(t.id)?.audible;
+            t.muted = !!now.get(t.id)?.mutedInfo?.muted;
+            t.pinned = !!now.get(t.id)?.pinned;
         }
-        if (changed) flush();
+        flush();   // sends nothing if nothing has changed
     } catch { /* Safari without these */ }
 }
 

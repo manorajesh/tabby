@@ -175,7 +175,7 @@ test("the background answers pip.js with the setting and the tab's mute state", 
 });
 
 // pip.js in a fake page: one video, visibility flipped by hand.
-function page({ allow = true, switched = true } = {}) {
+function page(answers = {}) {
     const listeners = {}, timers = [], asked = [];
     const on = (target) => (type, fn) => { listeners[target + type] = fn; };
     class HTMLVideoElement {}
@@ -185,7 +185,7 @@ function page({ allow = true, switched = true } = {}) {
         webkitSetPresentationMode(mode) { this.webkitPresentationMode = mode; } });
     const document = { hidden: false, visibilityState: "visible", pictureInPictureElement: null,
                        querySelectorAll: () => [video], addEventListener: on("document.") };
-    const browser = { runtime: { sendMessage: async (m) => { asked.push(1); return { pip: allow && (!m.hidden || switched) }; },
+    const browser = { runtime: { sendMessage: async (m) => { asked.push(1); const { allow = true, switched = true } = answers; return { pip: allow && (!m.hidden || switched) }; },
                                  onMessage: { addListener() { throw new Error("no listener in pages"); } } } };
     vm.runInContext(pipSource, vm.createContext({ document, browser, HTMLVideoElement, addEventListener: on("window."),
                                                   setTimeout: fn => timers.push(fn) }));
@@ -238,6 +238,18 @@ test("pip.js: muted, paused, closing or turned off: the video stays put", async 
     await off.play();
     await off.show(false);
     assert.equal(off.video.webkitPresentationMode, "inline");
+});
+
+test("pip.js: a tab unmuted in Safari's tab bar gets its Picture in Picture, though nobody tells the page", async () => {
+    const answers = { allow: false };
+    const p = page(answers);
+    await p.play();
+    await p.show(false);
+    assert.equal(p.video.webkitPresentationMode, "inline");
+    await p.show(true);
+    answers.allow = true;
+    await p.show(false);
+    assert.equal(p.video.webkitPresentationMode, "picture-in-picture");
 });
 
 test("pip.js: muted autoplay asks nothing; a change from tabby asks again", async () => {
@@ -339,6 +351,66 @@ test("private windows are marked, phantom windows left out, and an unchanged sta
     run("flush()");
     await settle();
     assert.equal(run("states"), 1);
+});
+
+test("a switch there and back is sent, even before the first one is stored", async () => {
+    const waiting = [];
+    let hold = false;
+    const { sent, activate, run } = await setup(m => m.type !== "state" || !hold ? { stored: true } : new Promise(done => waiting.push(done)));
+    activate(2); activate(1);
+    run("flush()");
+    await settle();
+    hold = true;
+    activate(2); run("flush()");
+    activate(1); run("flush()");
+    const last = sent.filter(m => m.type === "state").at(-1);
+    assert.deepEqual(Array.from(last.windows[0].tabs, t => t.id), [1, 2]);
+    // Lost on the way, a state goes again.
+    const before = count(sent, "state");
+    waiting.forEach(done => done(undefined));
+    await settle();
+    run("flush()");
+    assert.equal(count(sent, "state"), before + 1);
+});
+
+test("tabby hears which tabs are pinned, also when that changes without an event", async () => {
+    const { events, tabs, sent, run } = await setup(() => ({ stored: true }), { initial: [{ ...tab(1, true), pinned: true }, tab(2)] });
+    const pinned = () => sent.filter(m => m.type === "state").at(-1).windows[0].tabs.map(t => t.pinned);
+    run("flush()");
+    assert.deepEqual([...pinned()], [true]);
+    await settle();
+    tabs.query = async () => [tab(1, true), tab(2)];
+    await run("refreshAudible()");
+    assert.deepEqual([...pinned()], [undefined]);
+    // An event about something else may bring the change first.
+    await settle();
+    events["tabs.onUpdated"](1, { status: "complete" }, { ...tab(1, true), pinned: true });
+    tabs.query = async () => [{ ...tab(1, true), pinned: true }, tab(2)];
+    await run("refreshAudible()");
+    assert.deepEqual([...pinned()], [true]);
+});
+
+test("a title cut in the middle of an emoji is sent whole", async () => {
+    const { events, sent, run } = await setup();
+    events["tabs.onUpdated"](1, { title: "Great news \ud83d" }, { ...tab(1, true), title: "Great news \ud83d" });
+    run("flush()");
+    assert.equal(sent.filter(m => m.type === "state").at(-1).windows[0].tabs[0].title, "Great news \ufffd");
+});
+
+test("an icon that arrives after its private window has closed doesn't stay", async () => {
+    const { sent, run } = await setup(m => m.type === "icon-check" ? { icons: {} } : {});
+    run(`globalThis.arrive = null;
+         fetchIcon = () => new Promise(done => { arrive = () => done("private/abc"); });
+         tabs.set(9, { id: 9, windowId: 8, incognito: true, url: "https://example.com/", icons: [] });
+         iconSources = t => t.incognito ? ["https://example.com/icon.png"] : [];
+         loadIcons([{ id: 8, tabs: [{ id: 9 }] }]);`);
+    await settle();
+    run("tabs.delete(9); forgetPrivateIconsIfDone()");
+    assert.equal(count(sent, "forget-private"), 0);
+    run("arrive()");
+    await settle();
+    assert.equal(count(sent, "forget-private"), 1);
+    assert.equal(run("icons.has('https://example.com/icon.png')"), false);
 });
 
 test("no screenshot of a page asking for a password, or with thumbnails off; tabby's keys go to the handler", async () => {

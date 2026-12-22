@@ -13,6 +13,11 @@ MARKETING=$(sed -n 's/^ *MARKETING_VERSION: *"\(.*\)"/\1/p' project.yml)
 [[ "$MANIFEST" == "$MARKETING" ]] || { echo "manifest.json is $MANIFEST, project.yml is $MARKETING." >&2; exit 1; }
 node --test tests/*.test.js >/dev/null || { echo "The extension's tests fail." >&2; exit 1; }
 
+# However this ends, Safari must not take the extension from the build folder.
+LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+trap 'for built in build/Build/Products/*/[Tt]abby.app(N); do "$LSR" -u "$built" 2>/dev/null || true; done
+  [[ -d /Applications/tabby.app ]] && "$LSR" -f /Applications/tabby.app || true' EXIT
+
 xcodegen generate --quiet
 rm -rf build/Build/Products/Release
 xcodebuild -project Tabby.xcodeproj -scheme Tabby -configuration Release \

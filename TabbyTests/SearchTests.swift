@@ -100,6 +100,78 @@ struct TabSearchTests {
         #expect(found(query, in: ["Weather", title]) == [title])
     }
 
+    /// A pasted address, or one typed as it's written.
+    @Test func wholeAddresses() {
+        let long = "https://www.example.com/" + String(repeating: "a/", count: 400)
+        let pages = [OpenTab(title: "Video", url: "https://www.youtube.com/watch?v=abc"), OpenTab(title: "Köln", url: "https://de.wikipedia.org/wiki/K%C3%B6ln"),
+                     OpenTab(title: "Long", url: long)]
+        let search = TabSearch(recent: [], open: pages)
+        for (typed, title) in [("https://www.youtube.com/watch?v=abc", "Video"), ("www.youtube.com", "Video"), ("vid https://youtube.com", "Video"),
+                               ("https://de.wikipedia.org/wiki/K%C3%B6ln", "Köln"), (long, "Long")] {
+            #expect(search.matches(typed).map(\.title) == [title], "\(typed.prefix(60))")
+        }
+    }
+
+    // MARK: Other windows
+
+    private func recent(_ id: Int, _ url: String, at index: Int) -> TabInfo { TabInfo(id: id, title: url, url: url, index: index) }
+
+    /// Another window of the profile is known by its recent tabs; its tabs come last, each with its window.
+    @Test func otherWindows() {
+        let windows = [OpenWindow(id: 10, tabs: [OpenTab(title: "Mail", url: "https://mail.example")]),
+                       OpenWindow(id: 11, tabs: [OpenTab(title: "Cats", url: "https://cats.example"), OpenTab(title: "Mail too", url: "https://two.example")]),
+                       OpenWindow(id: 12, tabs: [OpenTab(title: "Another profile's mail", url: "https://work.example")])]
+        let others = TabSearch.inOtherWindows(windows, known: [WindowState(id: 2, tabs: [recent(5, "https://two.example", at: 1)])])
+        #expect(others.map(\.otherWindow) == [11, 11])
+        #expect(others.map(\.id) == [5, -2] && others.map(\.index) == [1, 0])
+        let search = TabSearch(recent: [recent(1, "https://mail.example", at: 0)], open: windows[0].tabs, others: others)
+        #expect(search.matches("mail").map(\.title) == ["Mail", "Mail too"])
+        #expect(search.matches("cats").first?.otherWindow == 11)
+        #expect(search.matches("").count == 3)
+        #expect(Set(search.tabs.map(\.id)).count == 3)
+    }
+
+    /// A Start Page has no address to switch to it by.
+    @Test func withoutAnAddress() {
+        let windows = [OpenWindow(id: 10, tabs: [OpenTab(title: "A", url: "https://a.example")]),
+                       OpenWindow(id: 11, tabs: [OpenTab(title: "", url: ""), OpenTab(title: "B", url: "https://b.example")])]
+        let known = WindowState(id: 2, tabs: [recent(5, "https://b.example", at: 1), TabInfo(id: 6, title: "", url: "", index: 0)])
+        #expect(TabSearch.inOtherWindows(windows, known: [known]).map(\.title) == ["B"])
+    }
+
+    /// A pinned tab is in every window, and found once.
+    @Test func pinnedTabs() {
+        let pin = OpenTab(title: "Pinned", url: "https://pin.example")
+        let windows = [OpenWindow(id: 10, tabs: [pin, OpenTab(title: "A", url: "https://a.example")]),
+                       OpenWindow(id: 11, tabs: [pin, OpenTab(title: "B", url: "https://b.example")])]
+        let others = TabSearch.inOtherWindows(windows, known: [WindowState(id: 2, tabs: [recent(5, "https://b.example", at: 1)])])
+        #expect(others.map(\.title) == ["B"])
+    }
+
+    /// Safari doesn't say which windows are private, so one that could be is left out.
+    @Test func windowsThatCannotBeToldApart() {
+        let page = OpenTab(title: "Start", url: "https://start.example")
+        let known = WindowState(id: 2, tabs: [recent(5, page.url, at: 0)])
+        let front = OpenWindow(id: 10, tabs: [OpenTab(title: "Mail", url: "https://mail.example")])
+        let twins = [front, OpenWindow(id: 11, tabs: [page]), OpenWindow(id: 12, tabs: [page, OpenTab(title: "Secret", url: "https://secret.example")])]
+        #expect(TabSearch.inOtherWindows(twins, known: [known]).isEmpty)
+        #expect(TabSearch.inOtherWindows([twins[1], front], known: [known]).isEmpty)
+        // The known one is hidden, and another profile's has the same page.
+        #expect(TabSearch.inOtherWindows([front, twins[2], OpenWindow(id: 11, tabs: [page], isShown: false)], known: [known]).isEmpty)
+        #expect(TabSearch.inOtherWindows([front, OpenWindow(id: 11, tabs: [page], isShown: false)], known: [known]).isEmpty)
+        #expect(TabSearch.inOtherWindows(Array(twins.prefix(2)), known: [WindowState(id: 2, tabs: known.tabs, isPrivate: true)]).isEmpty)
+        #expect(TabSearch.inOtherWindows(Array(twins.prefix(2)), known: [WindowState(id: 2, tabs: [recent(5, "", at: 0)])]).isEmpty)
+    }
+
+    /// From a private window, only its own tabs are searched.
+    @MainActor @Test func privateWindowsSearchThemselves() {
+        let store = TabStore(states: [ProfileState(profile: "default", focusedWindowId: 1, focusedAt: 1, updatedAt: 1, windows: [
+            WindowState(id: 1, tabs: [recent(1, "https://a.example", at: 0)]), WindowState(id: 2, tabs: [recent(2, "https://b.example", at: 0)]),
+            WindowState(id: 3, tabs: [recent(3, "https://c.example", at: 0)], isPrivate: true)])])
+        #expect(store.otherWindows(profile: "default", than: 1).map(\.id) == [2])
+        #expect(store.otherWindows(profile: "default", than: 3).isEmpty)
+    }
+
     /// Half of all sites end in com; and initials in the middle of a headline can be chance.
     @Test func whatIsHardlyMeant() {
         let pages = [OpenTab(title: "Flights", url: "https://www.flights.net/"), OpenTab(title: "Netflix", url: "https://www.netflix.com/"),
@@ -268,6 +340,18 @@ struct TabSearchTests {
     func slash(name: String, key: Int, modifiers: Int) throws {
         let found = try #require(KeyTap.key(typing: "/", on: layout("com.apple.keylayout." + name)))
         #expect(found.key == key && found.modifiers == modifiers)
+    }
+
+    /// W and M are the keys that say so, not where a US keyboard has them; C is too, with Command down.
+    @Test(arguments: [
+        ("US", kVK_ANSI_W, kVK_ANSI_M, kVK_ANSI_C), ("French", kVK_ANSI_Z, kVK_ANSI_Semicolon, kVK_ANSI_C),
+        ("Dvorak", kVK_ANSI_Comma, kVK_ANSI_M, kVK_ANSI_I), ("DVORAK-QWERTYCMD", kVK_ANSI_Comma, kVK_ANSI_M, kVK_ANSI_C),
+    ])
+    func letters(name: String, w: Int, m: Int, c: Int) throws {
+        let layout = try layout("com.apple.keylayout." + name)
+        #expect(KeyTap.key(typing: "w", on: layout)?.key == w)
+        #expect(KeyTap.key(typing: "m", on: layout)?.key == m)
+        #expect(KeyTap.key(typing: "c", held: cmdKey, on: layout)?.key == c)
     }
 
     @Test func thereIsAlwaysASlash() { #expect(KeyTap.key(typing: "/") != nil) }

@@ -27,8 +27,8 @@
     }
 
     // tabby's setting and whether Safari has the tab muted, asked once a video plays with sound,
-    // so the switch itself never waits. tabby tells the page when the tab's sound or a "no" changes;
-    // a "yes" is asked about again as the page is hidden.
+    // so the switch itself never waits. It's asked again as the page is hidden: Safari doesn't tell
+    // anyone when a tab is unmuted in its tab bar.
     let allowed = null;
     async function ask() {
         try { allowed = !!(await browser.runtime.sendMessage({ type: "pip" }))?.pip; } catch { allowed = null; }
@@ -58,7 +58,7 @@
             return;
         }
         const v = playing();
-        if (!v || allowed === false) return;
+        if (!v) return;
         // After this event a closing tab gets pagehide: leave its video alone. One more question
         // (a millisecond or two): was it a switch to another tab? A minimised or hidden window
         // keeps its video.

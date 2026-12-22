@@ -29,17 +29,18 @@
 - **Hold Control and press Tab** to open the switcher showing your recent tabs. Press Tab or
   Shift-Tab, or the arrow keys, to move through them; hold one to keep cycling. Let go of
   Control or press Return to switch, or press Esc to cancel. Press W to close the selected tab, as Q quits
-  an app in the macOS app switcher. You can also point at a tab, or click it. While the switcher is up,
+  an app in the macOS app switcher; pinned tabs stay. You can also point at a tab, or click it. While the switcher is up,
   tabby briefly turns off Mission Control's Control-arrow shortcuts so the arrows reach it.
   A tab playing sound shows a speaker after its title; press M to mute or unmute the selected tab.
-  Stay on a tab for a moment and its full title and site appear under the cards.
+  Stay on a tab for a moment, or search, and its full title and site appear under the cards.
   With VoiceOver on, tabby reads each tab as you move to it.
-- **Press /** with the switcher up to search every open tab of the window, not only the recent ones, by
-  title and address. Let go of Control and type: the order of words, capitals and accents don't matter,
+- **Press /** with the switcher up to search every open tab, not only the recent ones, by title and
+  address: those of the window first, then those of the profile's other windows, which come to the front
+  when you switch to one. Private windows are searched only from within, and other profiles never. Let go of Control and type: the order of words, capitals and accents don't matter,
   and initials will do (`hn` for Hacker News). If nothing matches well as typed, tabby guesses: beginnings
   of words (`swfor` for Swift Forums), typos (`gihtub`) and left-out letters (`ytb` for YouTube).
   Arrows or Tab move, Return or a click switches, Esc or a click elsewhere leaves. The best
-  matches come first, then your recent tabs, then the others in Safari's order. Without Safari control it finds recent tabs only.
+  matches come first, then your recent tabs, then the others in Safari's order, then other windows'. Without Safari control it finds recent tabs only.
 - **Picture in Picture on tab switch**, like Arc: switch away from a tab playing a video (with tabby,
   a click or a new tab) and the video follows you in Picture in Picture; switch back and it returns
   to the page. A minimised or hidden window keeps its video, as does a profile you switch away
@@ -53,8 +54,9 @@
   Tracking codes such as `utm_source`, `fbclid` and `gclid` are left out of the copy, and the rest of
   the address stays as it is; to copy it whole, turn off Settings → **Copy Links Without Tracking**.
 - **Shortcuts and Spotlight** have two actions: Switch to Safari Profile, and Copy Current Safari
-  Link (as Markdown too). They need tabby and Safari to be open, and Safari control. If tabby isn't
-  running, the first try may only open it: run the action again.
+  Link (as Markdown too). They need tabby and Safari to be open, and Safari control; switching
+  profiles also needs **Profile Shortcuts** on. If tabby isn't running, the first try may only open
+  it: run the action again.
 - Each window starts with its active tab. New foreground tabs go first. Background tabs go just
   behind the current tab, newest first. After Safari reopens, the tabs you used
   last follow the ones you have visited since; other tabs already open join when selected.
@@ -165,7 +167,7 @@ Builds from `install.sh`, Xcode or CI are dev builds:
 - The menu shows the branch and commit, with `-dirty` for uncommitted changes.
 - They don't check for updates by themselves.
 
-Only `scripts/package.sh` makes release builds.
+Only `scripts/package.sh` makes release builds, and `scripts/release.sh` publishes one.
 To go back to a published release, run `./scripts/install-release.sh`, or pass a version such as `1.12.0`.
 Releases before 1.11.0 can't be downloaded any more: other programs could attach a debugger to them.
 
@@ -181,6 +183,9 @@ xcodegen generate
 xcodebuild -scheme Tabby -configuration Debug -destination 'platform=macOS' -derivedDataPath build test
 node --test tests/*.test.js
 ```
+
+The tests build a copy of tabby of their own, which Safari may then use. Run `./scripts/install.sh` or
+`./scripts/install-release.sh` afterwards.
 
 ## How it works
 
@@ -272,7 +277,8 @@ Nothing tabby learns about your tabs leaves your Mac. What it has access to, and
   permission would also allow running scripts in pages, which tabby's app never does. Releases are
   signed with a development certificate, not notarized, and don't
   allow a debugger to attach.
-- **Searching** with / asks Safari for the titles and addresses of the window's tabs. They are kept in
+- **Searching** with / asks Safari for the titles and addresses of the open tabs, in all windows if the
+  profile has more than one. They are kept in
   memory while the search is open, and never written down.
 - **The network**: about once a day tabby asks GitHub whether there's a new release (Settings → **Check
   for Updates Daily**). Updates come only from this project's releases on GitHub, signed by the
