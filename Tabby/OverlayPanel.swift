@@ -327,7 +327,7 @@ final class OverlayPanel: NSPanel {
         let text = layout.fieldTextFrame
         let left = frame.midX - layout.size.width / 2 + text.minX, top = frame.midY + layout.size.height / 2 - text.minY
         field.place(over: NSRect(x: left, y: top - text.height, width: text.width, height: text.height),
-                    font: layout.metrics.fieldFont, ink: model.darkText ? .black : .white)
+                    font: layout.metrics.fieldFont, ink: .white)
         return cards.count
     }
 
@@ -489,10 +489,9 @@ final class OverlayPanel: NSPanel {
     }
 
     /// The current tab's thumbnail is the page behind the overlay: 0 dark, 1 light. Without one the
-    /// page could be either, and only white text on the darker panel reads on both.
+    /// page could be either, and white text reads best on the darker panel.
     private func follow(page: Thumbnail?) {
         model.lightness = page?.lightness ?? 0
-        model.darkText = Glass.wantsDarkText(over: model.lightness, now: isShown ? model.darkText : nil)
     }
 
     /// The card in the row above `index` (or below it) nearest it across; nil with one row.
@@ -703,8 +702,6 @@ struct SwitcherCard: Equatable, Identifiable {
     var selected = 0
     /// The page behind the switcher: 0 dark, 1 light.
     var lightness: CGFloat = 0
-    /// Black text rather than white, as the panel is over a light page.
-    var darkText = false
     /// Whether the line under the cards has come.
     var showsCaption = false
     /// Whether this showing of the switcher animates.
@@ -734,7 +731,7 @@ struct SwitcherView: View {
         let shape = RoundedRectangle(cornerRadius: m.outerRadius, style: .continuous)
         let strong = contrast == .increased
         let caption = model.showsCaption ? m.captionHeight : 0
-        cards(ink: model.darkText ? .black : .white, strong: strong)
+        cards(strong: strong)
             // A closed card fades where it was; the panel may be smaller there already.
             .clipShape(shape)
             // One blur over all the cards, not one per piece of each card.
@@ -743,7 +740,7 @@ struct SwitcherView: View {
             .background {
                 Group {
                     if strong || reduceTransparency {
-                        Glass.solid(darkText: model.darkText)
+                        Glass.solid
                     } else {
                         SwitcherGlass(radius: m.outerRadius, tint: Glass.tint(model.lightness))
                     }
@@ -751,7 +748,7 @@ struct SwitcherView: View {
                 .clipShape(shape)
             }
             .overlay {
-                if strong { shape.strokeBorder(model.darkText ? .black : .white, lineWidth: 1) }
+                if strong { shape.strokeBorder(.white, lineWidth: 1) }
             }
             .padding(OverlayPanel.Metrics.shadowMargin)
             .background { SwitcherShadow(radius: m.outerRadius).accessibilityHidden(true) }
@@ -762,17 +759,17 @@ struct SwitcherView: View {
 
     /// The cards, each placed by the layout and known by its tab, so that one can leave and the
     /// others move to where they go, to another row as well.
-    private func cards(ink: Color, strong: Bool) -> some View {
+    private func cards(strong: Bool) -> some View {
         let layout = model.layout
         return ZStack(alignment: .topLeading) {
             // Always there, so that it slides out from behind the cards with the glass's edge: a view
             // that's new appears where it ends up, and the edge would come past it.
-            SearchHeader(model: model, ink: ink, strong: strong)
+            SearchHeader(model: model, strong: strong)
                 .opacity(layout.isSearch ? 1 : 0)
             ForEach(Array(zip(model.cards, layout.cardFrames).enumerated()), id: \.element.0.id) { i, placed in
                 let (card, frame) = placed
                 CardView(card: card, layout: layout, isSelected: i == model.selected,
-                         highlight: Glass.mix(0.28, 0.63, model.lightness), ink: ink, strong: strong)
+                         highlight: Glass.mix(0.28, 0.63, model.lightness), strong: strong)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(card.accessibilityLabel(selected: i == model.selected))
                     .accessibilityAddTraits(.isButton)
@@ -788,21 +785,22 @@ struct SwitcherView: View {
         .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
         .overlay {
             if layout.isSearch, model.cards.isEmpty {
-                Text(Self.noMatches).font(.system(size: layout.metrics.fontSize)).foregroundStyle(ink)
+                Text(Self.noMatches).font(.system(size: layout.metrics.fontSize)).foregroundStyle(.white).textShadow()
                     .padding(.top, layout.fieldHeight)
             }
         }
         .padding(.bottom, model.showsCaption ? layout.metrics.captionHeight : 0)
         .overlay(alignment: .top) {
             if model.showsCaption, model.cards.indices.contains(model.selected) {
-                SelectionCaption(card: model.cards[model.selected], layout: layout, ink: ink, animates: model.animates)
+                SelectionCaption(card: model.cards[model.selected], layout: layout, animates: model.animates)
                     // It follows the glass's edge down, a little after it.
                     .transition(.opacity.combined(with: .offset(y: -6 * layout.metrics.user))
                         .animation(.easeOut(duration: 0.28).delay(0.08)))
             }
         }
-        // Symbols without a colour of their own follow the page too, not the system's appearance.
-        .environment(\.colorScheme, model.darkText ? .light : .dark)
+        // White text whatever the page, as in the macOS app switcher; symbols without a colour of
+        // their own as well.
+        .environment(\.colorScheme, .dark)
     }
 
     static let noMatches = "No matching tabs"
@@ -812,30 +810,32 @@ struct SwitcherView: View {
 /// panel of its own (`SearchField`).
 struct SearchHeader: View {
     let model: SwitcherModel
-    let ink: Color
     let strong: Bool
 
     var body: some View {
         let layout = model.layout, m = layout.metrics, field = layout.fieldFrame, text = layout.fieldTextFrame
         let shape = Capsule(style: .circular)
         ZStack(alignment: .leading) {
-            shape.fill(ink.opacity(0.1))
-                .overlay { if strong { shape.strokeBorder(ink, lineWidth: 1) } }
+            shape.fill(.white.opacity(Glass.mix(0.1, 0.25, model.lightness)))
+                .overlay { if strong { shape.strokeBorder(.white, lineWidth: 1) } }
             Image(systemName: "magnifyingglass")
                 .font(.system(size: m.fontSize, weight: .medium))
-                .foregroundStyle(ink)
+                .foregroundStyle(.white)
                 .frame(width: text.minX - field.minX)
             if model.query.isEmpty || !model.isTyping {
                 Text(model.query.isEmpty ? "Search open tabs" : model.query)
                     .font(Font(m.fieldFont))
-                    .foregroundStyle(ink.opacity(model.query.isEmpty && !strong ? 0.8 : 1))
+                    .foregroundStyle(.white.opacity(model.query.isEmpty && !strong ? 0.8 : 1))
+                    // What's typed has none in the real field either.
+                    .textShadow(model.query.isEmpty)
                     .lineLimit(1)
                     .padding(.leading, text.minX - field.minX + 2)   // as a text field insets its text
             }
             if model.unseen > 0 {
                 Text("+\(model.unseen) more")
                     .font(.system(size: m.fontSize).monospacedDigit())
-                    .foregroundStyle(ink.opacity(strong ? 1 : 0.7))
+                    .foregroundStyle(.white.opacity(strong ? 1 : 0.7))
+                    .textShadow()
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, 12 * m.user)
             }
@@ -855,7 +855,6 @@ struct SearchHeader: View {
 struct SelectionCaption: View {
     let card: SwitcherCard
     let layout: SwitcherLayout
-    let ink: Color
     let animates: Bool
 
     var body: some View {
@@ -864,9 +863,10 @@ struct SelectionCaption: View {
         ZStack {
             Text(text)
                 .font(.system(size: m.fontSize))
-                .foregroundStyle(ink)
+                .foregroundStyle(.white)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .textShadow()
                 .id(text)
                 // One title goes before the next one comes: over each other, neither can be read.
                 .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.07)),
@@ -885,6 +885,11 @@ struct SelectionCaption: View {
     }
 }
 
+private extension View {
+    /// Keeps white text apart from light glass.
+    func textShadow(_ on: Bool = true) -> some View { shadow(color: .black.opacity(on ? 0.3 : 0), radius: 1.5, y: 0.5) }
+}
+
 /// One tab: page thumbnail on top, favicon and title below.
 struct CardView: View, Equatable {
     let card: SwitcherCard
@@ -892,8 +897,6 @@ struct CardView: View, Equatable {
     let isSelected: Bool
     /// The highlight's white, over the panel's glass.
     let highlight: CGFloat
-    /// The text's colour, over the panel's glass.
-    let ink: Color
     /// With Increase Contrast on.
     let strong: Bool
 
@@ -904,18 +907,11 @@ struct CardView: View, Equatable {
                 .frame(height: layout.thumbHeight)
                 .background {
                     // The highlight is just a white tint over the panel's frosted glass: no rim,
-                    // no refraction. It wraps the thumbnail only. On light glass white barely
-                    // shows, so there it has a dark outline.
+                    // no refraction. It wraps the thumbnail only. Increase Contrast adds an outline.
                     if isSelected {
                         let shape = RoundedRectangle(cornerRadius: m.highlightRadius, style: .continuous)
                         shape.fill(Color.white.opacity(highlight))
-                            .overlay {
-                                if strong {
-                                    shape.strokeBorder(ink, lineWidth: 3 * m.user)
-                                } else if ink == .black {
-                                    shape.strokeBorder(ink.opacity(0.5), lineWidth: 1.5 * m.user)
-                                }
-                            }
+                            .overlay { if strong { shape.strokeBorder(.white, lineWidth: 3 * m.user) } }
                             .padding(-m.highlightInset)
                             .transition(.identity)
                     }
@@ -927,10 +923,10 @@ struct CardView: View, Equatable {
                 // it at sizes other than 100%, and regular is the look people know.
                 Text(card.title)
                     .font(.system(size: m.fontSize))
-                    .foregroundStyle(ink)
+                    .foregroundStyle(.white)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .shadow(color: .black.opacity(ink == .black ? 0 : 0.3), radius: 1.5, y: 0.5)
+                    .textShadow()
                     // As the card changes size, the text is cut once, not letter by letter.
                     .transaction { $0.animation = nil }
                     .padding(.horizontal, 2)   // as an AppKit label insets its text
@@ -946,7 +942,8 @@ struct CardView: View, Equatable {
                             .transition(.scale(scale: 0.6).combined(with: .opacity))
                     }
                     .font(.system(size: m.iconSize * 0.85))
-                    .foregroundStyle(ink.opacity(strong ? 1 : 0.7))
+                    .foregroundStyle(.white.opacity(strong ? 1 : 0.7))
+                    .textShadow()
                     // As wide either way, so the title stays as it is.
                     .frame(width: m.iconSize * 1.2, alignment: .leading)
                 }
@@ -972,7 +969,7 @@ struct CardView: View, Equatable {
             }
         }
         .clipShape(shape)
-        .overlay { shape.strokeBorder(strong ? ink.opacity(0.5) : .white.opacity(0.12), lineWidth: strong ? 1 : 0.5) }
+        .overlay { shape.strokeBorder(.white.opacity(strong ? 0.5 : 0.12), lineWidth: strong ? 1 : 0.5) }
     }
 
     private static let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: nil) ?? NSImage()
@@ -1151,29 +1148,8 @@ enum Glass {
     /// The black over the panel's glass, for a page of lightness `t`.
     static func tint(_ t: CGFloat) -> CGFloat { mix(0.5, 0.16, t) }
 
-    /// The panel's grey over a page of lightness `t`: the calibrated ones at either end, and what
-    /// the glass and its tint make of the pages in between.
-    static func panel(_ t: CGFloat) -> CGFloat {
-        mix(46.0 / 255 / (1 - tint(0)), 169.0 / 255 / (1 - tint(1)), t) * (1 - tint(t))
-    }
-
-    /// The panel with Reduce Transparency or Increase Contrast on, as light or dark as its glass was.
-    static func solid(darkText: Bool) -> Color { Color(white: darkText ? 0.93 : 0.16) }
-
-    /// WCAG's contrast between two greys, 1 to 21.
-    static func contrast(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
-        func luminance(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
-        return (max(luminance(a), luminance(b)) + 0.05) / (min(luminance(a), luminance(b)) + 0.05)
-    }
-
-    /// Whether black reads better than white on the panel. (Black itself: half-way, anything softer
-    /// falls below 4.5:1.) While the switcher is up, the text keeps the colour it has `now` until
-    /// the other is clearly better, or it would flicker over a page that changes.
-    static func wantsDarkText(over t: CGFloat, now: Bool?) -> Bool {
-        let black = contrast(panel(t), 0), white = contrast(panel(t), 1)
-        guard let now else { return black > white }
-        return now ? black * 1.25 > white : black > white * 1.25
-    }
+    /// The panel with Reduce Transparency or Increase Contrast on.
+    static let solid = Color(white: 0.16)
 
     static func mix(_ dark: CGFloat, _ light: CGFloat, _ t: CGFloat) -> CGFloat { dark + (light - dark) * t }
 

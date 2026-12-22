@@ -2,57 +2,6 @@ import AppKit
 import Testing
 @testable import tabby
 
-/// The switcher's text and selection show on any page.
-@MainActor struct SwitcherContrastTests {
-    private let pages = stride(from: CGFloat(0), through: 1, by: 0.02)
-
-    @Test func calibratedPanel() {
-        #expect(abs(Glass.panel(0) * 255 - 46) < 0.01)
-        #expect(abs(Glass.panel(1) * 255 - 169) < 0.01)
-        #expect(Glass.contrast(0, 1) == 21)
-    }
-
-    @Test func textReadsOnEveryPage() {
-        #expect(!Glass.wantsDarkText(over: 0, now: nil))
-        #expect(Glass.wantsDarkText(over: 1, now: nil))
-        for t in pages {
-            #expect(Glass.contrast(Glass.panel(t), Glass.wantsDarkText(over: t, now: nil) ? 0 : 1) >= 4.5)
-            // Kept while the page changes, the colour may be the lesser one, by a little.
-            for now in [true, false] {
-                #expect(Glass.contrast(Glass.panel(t), Glass.wantsDarkText(over: t, now: now) ? 0 : 1) > 4)
-            }
-        }
-    }
-
-    /// A page without a picture could be either, and counts as dark.
-    @Test func textReadsOnUnknownPages() {
-        #expect(!Glass.wantsDarkText(over: 0, now: nil))
-        for backdrop in [Glass.panel(0) / (1 - Glass.tint(0)), Glass.panel(1) / (1 - Glass.tint(1))] {
-            #expect(Glass.contrast(backdrop * (1 - Glass.tint(0)), 1) >= 4.5)
-        }
-    }
-
-    /// Around the threshold, a page that flickers doesn't make the text flicker.
-    @Test func textKeepsItsColour() throws {
-        let threshold = try #require(pages.first { Glass.wantsDarkText(over: $0, now: nil) })
-        for t in [threshold - 0.03, threshold + 0.03] {
-            #expect(Glass.wantsDarkText(over: t, now: true))
-            #expect(!Glass.wantsDarkText(over: t, now: false))
-        }
-        #expect(!Glass.wantsDarkText(over: 0.4, now: true))
-        #expect(Glass.wantsDarkText(over: 0.9, now: false))
-    }
-
-    /// Where the text is black, the highlight's white alone wouldn't show: its outline does.
-    @Test func selectionShowsOnLightPages() {
-        for t in pages where Glass.wantsDarkText(over: t, now: nil) {
-            let panel = Glass.panel(t), highlight = Glass.mix(0.28, 0.63, t)
-            let fill = panel + (1 - panel) * highlight
-            #expect(Glass.contrast(fill, fill * 0.5) >= 3)
-        }
-    }
-}
-
 /// Where the cards are, for the pointer.
 @MainActor struct SwitcherHitTests {
     private let layout = SwitcherLayout(metrics: OverlayPanel.Metrics(user: 1), count: 5, grid: (rows: 2, columns: 3, cardWidth: 150))
