@@ -38,12 +38,36 @@ function scheduleFlush() {
     flushTimer = setTimeout(flush, 30);
 }
 
-// What the app last received: a state that says nothing new isn't sent again, so a page whose
-// title keeps changing wakes nothing up.
+// A page that keeps changing its title (a countdown, a chat flashing "New message") is sent at
+// most every two seconds: the first change at once, the last one when the time is up. Whatever
+// else is sent meanwhile carries the new title too.
+const TITLE_MS = 2000;
+function titleChanged(tabId) {
+    const t = tabs.get(tabId);
+    if (t.titleTimer) return;
+    const wait = (t.titleAt || 0) + TITLE_MS - Date.now();
+    if (wait > 0) {
+        t.titleTimer = setTimeout(() => titleDue(tabId), wait);
+    } else {
+        titleDue(tabId);
+    }
+}
+
+function titleDue(tabId) {
+    const t = tabs.get(tabId);
+    if (!t) return;
+    t.titleTimer = null;
+    t.titleAt = Date.now();
+    scheduleFlush();
+}
+
+// What the app last received: a state that says nothing new isn't sent again.
 let lastState = null;
+let refused = false;       // the handler couldn't store the last state: it has no key yet
 const VERSION = browser.runtime.getManifest?.().version ?? null;
 
 function flush() {
+    clearTimeout(flushTimer);
     flushTimer = null;
     const windows = [];
     for (const [windowId, ids] of mru) {
@@ -59,16 +83,16 @@ function flush() {
                         icon: iconFor(t) || null, audible: !!t.audible, muted: !!t.muted });
             if (list.length === MAX_TABS) break;
         }
-        // The app drops private windows from the file once Safari quits.
         windows.push(isPrivate ? { id: windowId, tabs: list, private: true } : { id: windowId, tabs: list });
     }
     const message = { type: "state", focusedWindowId, focusedAt, windows, version: VERSION };
     const body = JSON.stringify(message);
     if (body !== lastState) {
         send(message).then((reply) => {
-            if (reply && reply.stored !== false) lastState = body;
-            // tabby hasn't been opened yet, so nothing can be stored: try again shortly.
-            else if (reply) setTimeout(scheduleFlush, 5000);
+            // Refused, the handler has asked tabby for its key, and the state goes again with the
+            // hello that brings it. If tabby isn't running, that comes when it starts.
+            refused = reply?.stored === false;
+            if (reply && !refused) lastState = body;
         });
     }
     loadIcons(windows);
@@ -78,6 +102,8 @@ function flush() {
 const drops = [];
 function drop(tabId) {
     captured.delete(tabId);
+    const t = tabs.get(tabId);
+    if (t) t.bare = true;
     if (drops.push(tabId) > 1) return;
     setTimeout(() => send({ type: "drop", tabIds: drops.splice(0) }), 30);
 }
@@ -95,15 +121,23 @@ function hostOf(url) {
     try { return new URL(url).host; } catch { return ""; }
 }
 
+// The name a site is listed under: no port, no trailing dot, international names in their xn-- form.
+function siteOf(url) {
+    try { return new URL(url).hostname.toLowerCase().replace(/\.$/, ""); } catch { return ""; }
+}
+
 function remember(tab) {
     const prev = tabs.get(tab.id) || {};
-    const url = tab.url ?? prev.url ?? "";
+    // Safari leaves out what the extension may not read (a site without access, the Start Page): it
+    // isn't still the page before it.
+    const url = tab.url ?? "";
     // Safari never fills in favIconUrl; keep the icon read from the page while the tab stays on that site.
     const keepIcon = prev.url && hostOf(prev.url) === hostOf(url);
+    if (!keepIcon) clearTimeout(prev.probeTimer);
     tabs.set(tab.id, {
         id: tab.id,
         windowId: tab.windowId,
-        title: tab.title ?? prev.title ?? "",
+        title: tab.title ?? "",
         url,
         favIconUrl: tab.favIconUrl || (keepIcon ? prev.favIconUrl : null) || null,
         index: tab.index ?? prev.index ?? 0,
@@ -111,14 +145,23 @@ function remember(tab) {
         audible: tab.audible ?? prev.audible ?? false,
         muted: tab.mutedInfo?.muted ?? prev.muted ?? false,
         loading: tab.status ? tab.status === "loading" : (prev.loading ?? false),
+        // tabby's own notes about the tab.
+        icon: (keepIcon && prev.icon) || null,            // the icon file its card shows
+        probed: !!keepIcon && !!prev.probed,              // its page was asked for its icon
+        probeTimer: (keepIcon && prev.probeTimer) || null,
+        titleAt: prev.url === url ? prev.titleAt : 0,     // when a title change was last sent
+        titleTimer: prev.titleTimer || null,
+        bare: prev.bare ?? false,                         // no thumbnail is stored for it
     });
 }
 
 // ---------- favicons ----------
 // Safari's tab bar shows the icon the page declares (<link rel="icon">, often added by script),
 // which can differ from /favicon.ico. Read it from the live page; prefer ~64px or SVG.
+// An icon can be its own address, as data: one longer than this is passed over.
+const MAX_ICON_ADDRESS = 64 * 1024;
 const ICON_PROBE = `(() => {
-    const links = [...document.querySelectorAll("link[rel][href]")];
+    const links = [...document.querySelectorAll("link[rel][href]")].filter((l) => l.href.length <= ${MAX_ICON_ADDRESS});
     const rels = (l) => l.rel.toLowerCase().split(/\\s+/);
     const px = (l) => {
         const s = (l.getAttribute("sizes") || "").toLowerCase();
@@ -137,16 +180,38 @@ const ICON_PROBE = `(() => {
     return pick ? pick.href : null;
 })()`;
 
-async function probeIcon(tabId) {
+const ICON_WAIT_MS = 3000;
+async function probeIcon(tabId, loaded = false) {
     const t = tabs.get(tabId);
     if (!t || !/^https?:/.test(t.url)) return;
+    const host = hostOf(t.url);
+    let icon = null, timer;
     try {
-        const [icon] = await browser.tabs.executeScript(tabId, { code: ICON_PROBE });
-        const now = tabs.get(tabId);
-        if (!now || !icon || icon === now.favIconUrl || hostOf(now.url) !== hostOf(t.url)) return;
-        now.favIconUrl = icon;
-        if (inTop(tabId)) scheduleFlush();
+        // While a page is still on its way, the tab holds the one before it.
+        const code = `location.host === ${JSON.stringify(host)} ? ${ICON_PROBE} : null`;
+        const late = new Promise((resolve) => { timer = setTimeout(() => resolve([]), ICON_WAIT_MS); });
+        [icon] = await Promise.race([browser.tabs.executeScript(tabId, { code }), late]);
     } catch { /* page not loaded, or not scriptable */ }
+    clearTimeout(timer);
+    const now = tabs.get(tabId);
+    if (!now || hostOf(now.url) !== host) return;
+    if (!icon && now.loading && !loaded) return; // too early to tell: asked again once it has loaded
+    if (now.probed && (!icon || icon === now.favIconUrl)) return;
+    now.probed = true;
+    if (icon) now.favIconUrl = icon;
+    if (inTop(tabId)) scheduleFlush();
+}
+
+// A page is asked for its icon once it has loaded. One that Safari restored without loading it, or
+// that never finishes, is asked anyway after a while.
+function probeLater(t) {
+    if (t.probed || t.probeTimer || !/^https?:/.test(t.url)) return;
+    t.probeTimer = setTimeout(() => {
+        const now = tabs.get(t.id);
+        if (!now) return;
+        now.probeTimer = null;
+        if (!now.probed) probeIcon(t.id, true);
+    }, ICON_WAIT_MS);
 }
 
 // ---------- picture in picture ----------
@@ -160,9 +225,17 @@ let thumbnails = true;     // tabby's "Page Thumbnails" setting
 let hideText = true;       // tabby's "Hide Text in Thumbnails" setting, which the handler applies
 let noThumbnails = [];     // sites that never get a thumbnail ("example.com" covers its subdomains)
 
+let settingsKnown = false; // no thumbnail is taken before the settings are in
+
 function withoutThumbnail(url) {
-    const host = hostOf(url).toLowerCase();
+    const host = siteOf(url);
     return noThumbnails.some((site) => host === site || host.endsWith("." + site));
+}
+
+// Listed sites are compared as `siteOf` names them. The handler gets this list too, and applies the
+// same rule (`SiteList`).
+function takeSites(sites) {
+    noThumbnails = sites.map((site) => siteOf("https://" + site) || String(site).toLowerCase()).filter(Boolean);
 }
 
 browser.runtime.onMessage.addListener((message, sender) => {
@@ -182,10 +255,14 @@ function pipChanged(tabId) {
     browser.tabs.query({}).then((all) => all.forEach((t) => notify(t.id)), () => {});
 }
 
+// The handler keeps what tabby last told it: a profile whose first window opens later starts here.
 async function loadSettings() {
     const reply = await send({ type: "settings" });
+    if (settingsKnown) return; // tabby itself was quicker
+    settingsKnown = true;
     if (typeof reply?.autoPiP === "boolean") autoPiP = reply.autoPiP;
     if (typeof reply?.thumbnails === "boolean") thumbnails = reply.thumbnails;
+    if (Array.isArray(reply?.noThumbnails)) takeSites(reply.noThumbnails);
 }
 
 // ---------- favicon files ----------
@@ -217,7 +294,7 @@ function retryFailedIcons() {
 // http(s) (or the icon itself, as data), never plain http for an https page, and nothing on this
 // Mac or the local network unless the page is there too.
 function isLocal(hostname) {
-    const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    const h = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
     if (h.includes(":")) return h === "::1" || h === "::" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:");
     const ip = h.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
     if (ip) {
@@ -229,6 +306,7 @@ function isLocal(hostname) {
 }
 
 function iconAllowed(url, page) {
+    if (url.length > MAX_ICON_ADDRESS) return false;
     let icon;
     try { icon = new URL(url); } catch { return false; }
     if (icon.protocol === "data:") return true;
@@ -237,25 +315,31 @@ function iconAllowed(url, page) {
     return icon.hostname === page.hostname || !isLocal(icon.hostname);
 }
 
-// Best first: the icon the page declares, then the site's /favicon.ico.
+// Best first: the icon the page declares, then the site's /favicon.ico, once the page has been
+// asked: most declare one, and the other is never needed.
 function iconSources(t) {
     let page;
     try { page = new URL(t.url); } catch { return []; }
     if (!/^https?:$/.test(page.protocol) || !page.hostname) return [];
     const list = [];
     if (t.favIconUrl && iconAllowed(t.favIconUrl, page)) list.push(t.favIconUrl);
-    const fallback = `${page.protocol}//${page.hostname}/favicon.ico`;
-    if (!list.includes(fallback)) list.push(fallback);
+    const fallback = `${page.origin}/favicon.ico`;
+    if (t.probed && !list.includes(fallback)) list.push(fallback);
     return list;
 }
 
+// The best icon there is. While a better one loads, the card keeps the icon it has.
 function iconFor(t) {
-    for (const url of iconSources(t)) {
+    const sources = iconSources(t);
+    let loading = sources.length === 0;
+    for (const url of sources) {
         const file = icons.get(url);
-        if (file) return file;
-        if (file === undefined) return null; // the better icon isn't loaded yet
+        if (file && !(loading && t.icon)) t.icon = file;
+        if (file) return t.icon;
+        if (file === undefined) loading = true;
     }
-    return null;
+    if (!loading) t.icon = null;
+    return t.icon;
 }
 
 async function loadIcons(windows) {
@@ -265,6 +349,7 @@ async function loadIcons(windows) {
         for (const item of w.tabs) {
             const t = tabs.get(item.id);
             if (!t) continue;
+            probeLater(t);
             for (const url of iconSources(t)) {
                 const file = icons.get(url);
                 if (file === null) continue; // failed: try the next source
@@ -285,14 +370,19 @@ async function loadIcons(windows) {
     scheduleFlush();
 }
 
+const MAX_ICON_BYTES = 1024 * 1024;
 async function fetchIcon(url, isPrivate) {
     try {
         const options = { credentials: "omit", cache: isPrivate ? "no-store" : "default" };
         if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) options.signal = AbortSignal.timeout(10000);
         const response = await fetch(url, options);
         if (!response.ok) return null;
+        if (Number(response.headers?.get("content-length")) > MAX_ICON_BYTES) {
+            response.body?.cancel().catch(() => {});
+            return null;
+        }
         const blob = await response.blob();
-        if (blob.size === 0 || blob.size > 1024 * 1024) return null;
+        if (blob.size === 0 || blob.size > MAX_ICON_BYTES) return null;
         const data = await new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(reader.result);
@@ -312,7 +402,9 @@ function forgetPrivateIconsIfDone() {
     for (const [url, file] of icons) {
         if (file && file.startsWith("private/")) { icons.delete(url); had = true; }
     }
-    if (had) send({ type: "forget-private" });
+    if (!had) return;
+    for (const t of tabs.values()) if (t.icon?.startsWith("private/")) t.icon = null;
+    send({ type: "forget-private" });
 }
 
 function listFor(windowId) {
@@ -394,12 +486,12 @@ async function seed() {
         if (w.focused) { focusedWindowId = w.id; focusedAt = Date.now(); }
     }
     await send({ type: "reset" });
-    loadSettings();
     flush();
+    for (const ids of mru.values()) ids.forEach((id) => probeIcon(id));
+    await loadSettings();
     const active = windows.find((w) => w.focused) || windows[0];
     const tab = active && (active.tabs || []).find((t) => t.active);
     if (tab) scheduleCapture(active.id, tab.id, 400);
-    for (const ids of mru.values()) ids.forEach(probeIcon);
 }
 
 // ---------- sound ----------
@@ -449,31 +541,58 @@ function fingerprint(data) {
     return `${data.length}:${hash >>> 0}`;
 }
 
-// A page asking for a password (a sign-in, a bank's login) gets no screenshot either.
-const PASSWORD_PROBE = `!!document.querySelector("input[type=password]")`;
+// A page asking for a password (a sign-in, a bank's login) or a code sent to the user gets no
+// screenshot either. The field may be shown as plain text, or be inside a web component.
+const PASSWORD_PROBE = `(() => {
+    const fields = ["[type=password]", "[autocomplete~=current-password i]", "[autocomplete~=new-password i]",
+                    "[autocomplete~=one-time-code i]"].map((f) => "input" + f).join();
+    const asks = (root) => {
+        if (root.querySelector(fields)) return true;
+        for (const e of root.querySelectorAll("*")) if (e.shadowRoot && asks(e.shadowRoot)) return true;
+        return false;
+    };
+    return asks(document);
+})()`;
+// Throws if the page couldn't be asked. A frame that couldn't be, such as one of a site the
+// extension has no access to, says nothing about the page.
 async function asksForPassword(tabId) {
-    try {
-        return (await browser.tabs.executeScript(tabId, { code: PASSWORD_PROBE, allFrames: true })).some(Boolean);
-    } catch {
-        return false; // not scriptable: Safari won't capture it either
-    }
+    const frames = await browser.tabs.executeScript(tabId, { code: PASSWORD_PROBE, allFrames: true });
+    return frames.some((answer) => answer === true);
 }
 
-async function capture(windowId, tabId) {
-    if (!thumbnails) return;
+async function capture(windowId, tabId, retries = 2) {
+    if (!thumbnails || !settingsKnown || tabbyGone()) return;
     try {
         const [active] = await browser.tabs.query({ active: true, windowId });
         if (!active || (tabId != null && active.id !== tabId)) return;
         // Private pages never get a screenshot on disk; their cards show the site's icon instead.
         if (active.incognito) return;
-        if (withoutThumbnail(active.url || "") || (await asksForPassword(active.id))) return drop(active.id);
-        const data = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 80 });
-        if (!data) return;
+        const id = active.id, url = active.url || "";
+        if (withoutThumbnail(url) || (await asksForPassword(id))) {
+            if (!tabs.get(id)?.bare) drop(id);
+            return;
+        }
+        // Safari's picture is of whatever tab is current by now, and doesn't say which: asked in the
+        // same breath, it does. After a switch or a new page, the picture isn't this tab's.
+        const [data, [now]] = await Promise.all([
+            browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 80 }),
+            browser.tabs.query({ active: true, windowId }),
+        ]);
+        if (!data || now?.id !== id || !tabs.has(id)) return;
+        if ((now.url || "") !== url) {
+            // Pages change their own address too (a map as it moves), without loading again.
+            if (retries > 0) setTimeout(() => capture(windowId, id, retries - 1), ARRIVED_MS);
+            return;
+        }
+        if (withoutThumbnail(url)) return;
         const print = fingerprint(data);
-        if (captured.get(active.id) === print) return;
-        captured.delete(active.id);
-        const reply = await send({ type: "thumb", tabId: active.id, data });
-        if (reply?.stored && tabs.has(active.id)) captured.set(active.id, print);
+        if (captured.get(id) === print) return;
+        captured.delete(id);
+        tabs.get(id).bare = false;
+        const reply = await send({ type: "thumb", tabId: id, host: siteOf(url), data });
+        // Closed or listed meanwhile: the picture may have been written after its removal.
+        if (!tabs.has(id) || withoutThumbnail(url)) return drop(id);
+        if (reply?.stored) captured.set(id, print);
     } catch (_) {
         // Pages Safari won't capture (start page, other extensions' pages) keep their old thumbnail.
     }
@@ -510,16 +629,20 @@ browser.tabs.onCreated.addListener((tab) => {
 });
 
 browser.tabs.onUpdated.addListener((tabId, change, tab) => {
+    const url = tabs.get(tabId)?.url;
     if (!tabs.has(tabId)) join(tab);
     else remember(tab);
-    if (inTop(tabId) && ("title" in change || "url" in change || "favIconUrl" in change || "audible" in change
-                         || "mutedInfo" in change)) {
-        scheduleFlush();
+    if (inTop(tabId)) {
+        if ("url" in change || "favIconUrl" in change || "audible" in change || "mutedInfo" in change
+            || tabs.get(tabId).url !== url) scheduleFlush();
+        else if ("title" in change) titleChanged(tabId);
     }
     if ("mutedInfo" in change) pipChanged(tabId);
     if (change.status === "complete") {
-        probeIcon(tabId);
+        probeIcon(tabId, true);
         if (tab.active) scheduleCapture(tab.windowId, tabId, 150);
+        // Without tabby no picture is taken: at least the last page's doesn't stay.
+        if (tabbyGone() && !tabs.get(tabId).bare) drop(tabId);
     }
 });
 
@@ -606,7 +729,8 @@ browser.windows.onCreated.addListener((window) => {
 
 browser.windows.onFocusChanged.addListener((windowId) => {
     focusedWindowId = windowId;
-    if (windowId !== WINDOW_NONE) focusedAt = Date.now();
+    if (windowId === WINDOW_NONE) return; // another app is in front, which tabby knows
+    focusedAt = Date.now();
     scheduleFlush();
 });
 
@@ -626,6 +750,7 @@ browser.windows.onRemoved.addListener((windowId) => {
 const windowRequests = new Set();
 
 async function onAppMessage(message) {
+    downSince = null;
     const name = message?.name ?? message?.message;
     const info = message?.userInfo ?? message ?? {};
     if (info.profile && profile && info.profile !== profile) return;
@@ -690,14 +815,15 @@ async function onAppMessage(message) {
         if (typeof info.thumbnails === "boolean") thumbnails = info.thumbnails;
         if (typeof info.hideText === "boolean") hideText = info.hideText;
         if (Array.isArray(info.noThumbnails)) {
-            noThumbnails = info.noThumbnails.map((site) => String(site).toLowerCase());
+            takeSites(info.noThumbnails);
             for (const t of tabs.values()) if (withoutThumbnail(t.url)) drop(t.id);
         }
+        settingsKnown = true;
         if (typeof info.autoPiP === "boolean" && info.autoPiP !== autoPiP) {
             autoPiP = info.autoPiP;
             pipChanged();
         }
-        await send({ type: "key", key: info.key, names: info.names, autoPiP, thumbnails, hideText });
+        await send({ type: "key", key: info.key, names: info.names, autoPiP, thumbnails, hideText, noThumbnails });
         // Anything the handler couldn't store before can be stored now, and thumbnails are taken
         // afresh: tabby deletes them when their settings change.
         captured.clear();
@@ -706,7 +832,8 @@ async function onAppMessage(message) {
         lastState = null;
         flush();
     } else if (name === "capture") {
-        // tabby is starting a switch.
+        // tabby is starting a switch: it shows the titles as they are now.
+        if (flushTimer || [...tabs.values()].some((t) => t.titleTimer)) flush();
         refreshAudible();
         if (focusedWindowId !== WINDOW_NONE) capture(focusedWindowId, null);
     }
@@ -717,18 +844,34 @@ async function onAppMessage(message) {
 // connection has lasted.
 let port = null;
 let retryDelay = 2000;
+let openedAt = 0;
+let downSince = null;      // when tabby was last there, if it has gone; null once it's back
+const HELD_MS = 2000;      // a connection that lasts this long has tabby at the other end
+
+// tabby was quit: nobody is there to show a thumbnail, or to delete it when Safari quits. The state
+// still goes out, so tabby finds the tabs as they are when it starts.
+function tabbyGone() {
+    if (downSince === null || (port && Date.now() - openedAt > HELD_MS)) return false;
+    return Date.now() - downSince > 5000;
+}
+
 function connect() {
-    const openedAt = Date.now();
+    openedAt = Date.now();
     try {
-        port = browser.runtime.connectNative(APP_ID);
+        const opened = port = browser.runtime.connectNative(APP_ID);
+        // The hello tabby sent as it started can have found no connection. Sent again now, the
+        // state has the handler ask for another.
+        if (refused) setTimeout(() => { if (port === opened && refused) flush(); }, HELD_MS);
         port.onMessage.addListener(onAppMessage);
         port.onDisconnect.addListener(() => {
             port = null;
+            if (downSince === null || Date.now() - openedAt > HELD_MS) downSince = Date.now();
             if (Date.now() - openedAt > 30000) retryDelay = 2000;
             retry();
         });
     } catch (e) {
         port = null;
+        downSince ??= openedAt;
         retry();
     }
 }

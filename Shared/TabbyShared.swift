@@ -76,7 +76,7 @@ nonisolated struct TabInfo: Codable, Equatable {
 nonisolated struct WindowState: Codable, Equatable {
     var id: Int
     var tabs: [TabInfo]
-    /// A Private Browsing window: dropped from the file once Safari quits.
+    /// A Private Browsing window.
     var isPrivate: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
@@ -86,6 +86,7 @@ nonisolated struct WindowState: Codable, Equatable {
 }
 
 /// Everything one Safari profile's extension instance knows, written as `state/<profile>.json`.
+/// tabby empties `windows` once Safari quits.
 nonisolated struct ProfileState: Codable, Equatable {
     var profile: String
     var focusedWindowId: Int
