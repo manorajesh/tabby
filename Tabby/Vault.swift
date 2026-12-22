@@ -28,21 +28,23 @@ nonisolated final class Vault: Sendable {
                                info: Data("dev.mano.tabby icon names v1".utf8), outputByteCount: 32)
     }
 
-    func open(_ data: Data) -> Data? { try? Sealed.open(data, with: key) }
-    func seal(_ data: Data) -> Data? { try? Sealed.seal(data, to: key.publicKey) }
+    /// `data` sealed as the contents of `file`.
+    func seal(_ data: Data, for file: URL) -> Data? { try? Sealed.seal(data, to: key.publicKey, as: Sealed.name(of: file)) }
 
-    /// The contents of a file in the container. A file from before tabby encrypted them is
-    /// sealed in place; one this key can't open (sealed to a key since lost) is deleted.
-    func read(_ file: URL, unopenable: (() -> Void)? = nil) -> Data? {
+    /// The contents of a file in the container, if it was sealed to this key under that file's
+    /// name. Anything else doesn't belong there and is deleted: a file that isn't sealed, one
+    /// sealed to a key since lost, one moved from another name. With `old`, a file 1.11 sealed
+    /// is read too, and sealed again under its name.
+    func read(_ file: URL, old: Bool = false, unopenable: (() -> Void)? = nil) -> Data? {
         guard let data = try? Data(contentsOf: file) else { return nil }
-        if Sealed.isSealed(data) {
-            if let opened = open(data) { return opened }
-            try? FileManager.default.removeItem(at: file)
-            unopenable?()
-            return nil
+        if Sealed.isSealed(data), let opened = try? Sealed.open(data, with: key, as: Sealed.name(of: file)) { return opened }
+        if old, Sealed.isOld(data), let opened = try? Sealed.openOld(data, with: key) {
+            if let sealed = seal(opened, for: file) { try? sealed.write(to: file, options: .atomic) }
+            return opened
         }
-        if let sealed = seal(data) { try? sealed.write(to: file, options: .atomic) }
-        return data
+        try? FileManager.default.removeItem(at: file)
+        if Sealed.isSealed(data) || Sealed.isOld(data) { unopenable?() }
+        return nil
     }
 
     // MARK: Keychain

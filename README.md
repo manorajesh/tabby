@@ -53,7 +53,7 @@
   the same way. To have it appear and disappear instantly, turn off Settings → **Animate Switcher**.
   It's always instant when Reduce Motion is on.
 
-tabby is a native menu bar app that uses about 20 MB of memory and no CPU while idle (see
+tabby is a native menu bar app that uses about 20 to 25 MB of memory and no CPU while idle (see
 [Performance](#performance)). It needs no Accessibility or Input Monitoring permission.
 
 ## Install
@@ -168,6 +168,7 @@ leave tabby's files when Safari quits.
 | `TabbyExtension/Resources/pip.js` | Picture in Picture when a page with a playing video is hidden |
 | `TabbyExtension/SafariWebExtensionHandler.swift` | Writes state, thumbnails and icons to the App Group |
 | `Tabby/TabStore.swift` | What the extension wrote: recent tabs, thumbnails, icons |
+| `TabbyExtension/TextHiding.swift` | Paints over the text in a thumbnail |
 | `Shared/Sealed.swift`, `Tabby/Vault.swift` | Encryption of the shared container and its keychain key |
 | `Tabby/KeyTap.swift` | Tab and profile shortcuts, Control release |
 | `Tabby/ProfileSwitcher.swift` | Profile order and Safari window switching |
@@ -202,42 +203,62 @@ Nothing tabby learns about your tabs leaves your Mac. What it has access to, and
 - **The extension** can read every page (Safari asks you to allow this, and the switcher works
   without it, showing titles only). It uses that for three things: a picture of the current page
   for the switcher, the page's icon, and Picture in Picture.
-- **Pictures of pages** are kept only while the tab is open and Safari is running. Private windows
-  and pages asking for a password get none. Turn them off altogether in Settings → **Page
-  Thumbnails**; cards then show the site's icon.
-- **Everything on disk is encrypted**: tab titles and addresses, pictures, icons. The extension's
-  helper can only write: it seals each file to tabby's public key, which tabby hands it through
-  Safari and which is never on disk. The private key is in your login keychain, where macOS gives
-  it to tabby alone. Other apps, backups and tools with Full Disk Access see only ciphertext, and
-  icon files are named by a keyed hash, so the names don't say which sites they are. Encrypting
-  costs about a quarter of a millisecond per file.
+- **Thumbnails** show a page's layout, pictures and colours with every word painted over: the
+  extension's helper finds the text (with Apple's Vision, on your Mac) and draws a bar in its
+  place before anything is saved, so nothing written on a page is kept. They are stored at the
+  size the cards need, only while the tab is open and Safari is running. Private windows and
+  pages asking for a password get none, and neither do sites you list. All of this is in Settings
+  → **Thumbnails**: turn them off altogether (cards then show the site's icon), keep the text, or
+  add the site in front to the list. Text inside a photo or a video frame can be missed.
+- **Everything on disk is encrypted**: tab titles and addresses, thumbnails, icons. The extension's
+  helper can only write: it seals each file, under that file's name, to tabby's public key, which
+  tabby hands it through Safari and which is never on disk. The private key is in your login
+  keychain, where macOS gives it to tabby alone. Other apps, backups and tools with Full Disk
+  Access see only ciphertext, icon files are named by a keyed hash, so the names don't say which
+  sites they are, and tabby deletes any file in its folder that it didn't seal. Encrypting costs
+  about a quarter of a millisecond per file.
+- **Site icons** are fetched inside Safari, without cookies, from the web only (a page can't point
+  tabby at your Mac or your local network). The helper, which is sandboxed, draws each one again
+  as a small PNG, and the app reads only those.
 - **The app** isn't sandboxed: it updates itself, and it uses Accessibility when you've granted
   it. With Safari control it can read tab addresses and move Safari's windows; it can't run
   scripts in pages. Releases are signed with a development certificate, not notarized, and don't
   allow a debugger to attach.
 - **The network**: once a day tabby asks GitHub whether there's a new release (Settings → **Check
-  for Updates Daily**). Site icons are fetched inside Safari, from the site you're already on,
-  without cookies.
+  for Updates Daily**). Updates come only from this project's releases on GitHub, signed by the
+  same developer as the copy you have.
 
 ## Performance
 
-Measured on an M-series MacBook (macOS 27.3) with tabby 1.2.0, before Picture in Picture and
-profile shortcuts:
+Measured on an M-series MacBook (macOS 27.3): memory with tabby 1.12.0, except the script's, which
+like CPU is from 1.2.0, before Picture in Picture, profile shortcuts and hidden text:
 
 | | Memory | CPU at idle | CPU per tab switch |
 |---|---|---|---|
-| tabby (menu bar app) | 18 MB | 0%, a wakeup every few seconds | about 8 ms |
-| extension helper (writes thumbnails) | 5 MB | 0% | about 27 ms |
+| tabby (menu bar app) | 19 MB just started, 23 MB in use | 0%, a wakeup every few seconds | about 8 ms |
+| extension helper (writes thumbnails) | about 12 MB | 0% | about 27 ms |
 | extension script in Safari, per profile | about 12 MB | 0% | about 4 ms |
 
-- **Memory.** An empty menu bar app already takes about 11 MB, so tabby's own share is about 7 MB:
-  the switcher (built once so it opens instantly), thumbnails decoded at the size they're drawn, and
-  favicons. Thumbnails grow with the settings. At the defaults (5 tabs, 100%) each window holds about
-  1.5 MB; at 16 tabs and 160% it's about 12 MB. The switcher is empty while hidden.
+- **Memory.** An empty menu bar app already takes about 11 MB. The rest is mostly the switcher,
+  built once so it opens instantly, and thumbnails decoded at the size they're drawn: about 0.35 MB
+  per tab at 100%, more with a larger switcher. Each picture is in memory once, where the window
+  server draws from it directly. Before 1.12.0 it was there up to three times once the switcher had
+  been shown, and tabby took 31 MB in use.
 - **CPU.** The Control key is only
   watched while the switcher is open. Each tab switch costs about 40 ms of CPU across tabby's processes,
   mostly the helper shrinking Safari's screenshot into a thumbnail. Safari also spends roughly 20 ms
   taking that screenshot.
+- **Hiding text (1.12.0).** Finding and painting over a page's text is the helper's largest
+  job now: a thumbnail takes it about 19 ms on a Retina display, and about 50 ms on a plain or a
+  5K one (measured on made-up pages). While it works the helper peaks at roughly 90 to 175 MB,
+  and it settles at about 12 MB. With **Hide Text in Thumbnails** off, a thumbnail takes 4 to 8 ms.
+  A picture that hasn't changed since the tab's last one isn't sent to the helper again (20 switches
+  between two unchanged tabs: 0.06 s of its CPU time instead of 0.41 s), and a tab that is still
+  loading isn't captured until it has loaded.
+- **Page loads (1.12.0).** On an idle Mac, a local test page took 116 ms to load with tabby and
+  115 ms with a blank extension in its place; one with twelve embedded frames took 228 and 221 ms.
+  Both differences are inside the spread between runs, as is the longest hitch in the two seconds
+  after loading (12 and 11 ms, 93 and 86 ms with the frames).
 - **Battery.** Energy impact rounds to zero. Even at a few hundred tab switches a day, the total is
   about 20 seconds of CPU time. Hidden profile windows cost less than open ones: Safari pauses their
   pages. A test page busy on a timer used 17% CPU in a window behind another one, and 0.2% once

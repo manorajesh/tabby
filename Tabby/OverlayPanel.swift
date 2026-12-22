@@ -1,4 +1,6 @@
 import AppKit
+import CoreVideo
+import IOSurface
 import SwiftUI
 
 /// The switcher overlay: a borderless, non-activating panel hosting the SwiftUI switcher
@@ -314,8 +316,8 @@ final class OverlayPanel: NSPanel {
     }
 
     /// The current tab's thumbnail is the page behind the overlay: 0 dark, 1 light.
-    private func lightness(of page: CGImage?) -> CGFloat {
-        page.map(Glass.lightness) ?? (effectiveAppearance.isDark ? 0 : 1)
+    private func lightness(of page: Thumbnail?) -> CGFloat {
+        page?.lightness ?? (effectiveAppearance.isDark ? 0 : 1)
     }
 
     /// The card in the row above `index` (or below it) nearest it across; nil with one row.
@@ -425,12 +427,12 @@ struct SwitcherLayout: Equatable {
 
 struct SwitcherCard: Equatable {
     var title: String
-    var thumbnail: CGImage?
+    var thumbnail: Thumbnail?
     var favicon: NSImage?
     var audible = false
     var muted = false
 
-    init(tab: TabInfo, thumbnail: CGImage?, favicon: NSImage?) {
+    init(tab: TabInfo, thumbnail: Thumbnail?, favicon: NSImage?) {
         let label = tab.title.isEmpty ? (URL(string: tab.url)?.host() ?? tab.url) : tab.title
         title = label.isEmpty || label == "about:blank" ? "New Tab" : label
         self.thumbnail = thumbnail
@@ -556,13 +558,8 @@ struct CardView: View, Equatable {
         let m = layout.metrics
         let shape = RoundedRectangle(cornerRadius: m.thumbRadius, style: .continuous)
         return ZStack {
-            if let image = card.thumbnail {
-                Color.clear.overlay {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fill)
-                }
+            if let thumbnail = card.thumbnail {
+                ThumbnailView(thumbnail: thumbnail)
             } else {
                 Color(nsColor: .labelColor).opacity(0.08)
                 icon(card.favicon, symbolStyle: .secondary)
@@ -586,6 +583,50 @@ struct CardView: View, Equatable {
             Image(nsImage: Self.globe).resizable().aspectRatio(contentMode: .fit)
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+/// A page's picture, in memory the window server draws from directly. As a `CGImage` in a SwiftUI
+/// `Image`, each picture was in memory three times once the switcher had shown it (decoded, a copy
+/// for drawing, a copy for the window server), and stayed so while the switcher was hidden.
+nonisolated final class Thumbnail: Sendable {
+    let surface: IOSurface
+    /// 0 for a dark page, 1 for a light one.
+    let lightness: CGFloat
+
+    init?(_ image: CGImage) {
+        let width = image.width, height = image.height
+        // The page's own colours: the surface carries the picture's colour space.
+        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let surface = IOSurface(properties: [.width: width, .height: height, .bytesPerElement: 4,
+                                                   .pixelFormat: kCVPixelFormatType_32BGRA]) else { return nil }
+        surface.lock(options: [], seed: nil)
+        defer { surface.unlock(options: [], seed: nil) }
+        guard let ctx = CGContext(data: surface.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: surface.bytesPerRow, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        if let name = space.copyPropertyList() { IOSurfaceSetValue(surface, kIOSurfaceColorSpace, name) }
+        self.surface = surface
+        lightness = Glass.lightness(of: image)
+    }
+}
+
+/// Shows a thumbnail, filling the view.
+struct ThumbnailView: NSViewRepresentable {
+    let thumbnail: Thumbnail
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.wantsLayer = true
+        view.layer?.contentsGravity = .resizeAspectFill
+        view.layer?.masksToBounds = true
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        view.layer?.contents = thumbnail.surface
     }
 }
 
@@ -696,7 +737,7 @@ enum Glass {
     static func mix(_ dark: CGFloat, _ light: CGFloat, _ t: CGFloat) -> CGFloat { dark + (light - dark) * t }
 
     /// 0 for dark pages, 1 for light ones, from the middle of the page (where the overlay sits).
-    static func lightness(of image: CGImage) -> CGFloat {
+    nonisolated static func lightness(of image: CGImage) -> CGFloat {
         let w = 16, h = 10
         var px = [UInt8](repeating: 0, count: w * h)
         guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,

@@ -1,4 +1,6 @@
 import AppKit
+import CryptoKit
+import IOSurface
 import Testing
 @testable import tabby
 
@@ -109,6 +111,31 @@ import Testing
         #expect(Glass.lightness(of: image(gray: 1)) == 1)
         let mid = Glass.lightness(of: image(gray: 0.55))
         #expect(mid > 0.4 && mid < 0.6)
+    }
+
+    /// A thumbnail's surface holds the picture as it was: size, pixels (top row first) and colours.
+    @Test func thumbnailSurface() throws {
+        let space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let ctx = try #require(CGContext(data: nil, width: 33, height: 20, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.setFillColor(CGColor(colorSpace: space, components: [1, 0, 0, 1])!)
+        ctx.fill(CGRect(x: 0, y: 0, width: 33, height: 20))
+        ctx.setFillColor(CGColor(colorSpace: space, components: [0, 0, 1, 1])!)
+        ctx.fill(CGRect(x: 0, y: 10, width: 33, height: 10))   // the top half
+        let image = try #require(ctx.makeImage())
+        let thumbnail = try #require(Thumbnail(image))
+        let surface = thumbnail.surface
+        #expect(surface.width == 33 && surface.height == 20)
+        #expect(thumbnail.lightness == Glass.lightness(of: image))
+        #expect(IOSurfaceCopyValue(surface, kIOSurfaceColorSpace) != nil)
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        func bgr(row: Int) -> [UInt8] {
+            let start = surface.baseAddress + row * surface.bytesPerRow + 32 * 4   // the last column
+            return (0..<3).map { start.load(fromByteOffset: $0, as: UInt8.self) }
+        }
+        #expect(bgr(row: 0) == [255, 0, 0])
+        #expect(bgr(row: 19) == [0, 0, 255])
     }
 
     @Test func mix() {
@@ -311,20 +338,21 @@ import Testing
 }
 
 @MainActor struct SealedTests {
-    @Test func onlyThePrivateKeyOpensWhatThePublicKeySealed() throws {
+    @Test func onlyThePrivateKeyOpensAFileAndOnlyUnderItsName() throws {
         let key = Sealed.PrivateKey()
         let page = Data(#"{"title":"a private search"}"#.utf8)
-        let sealed = try Sealed.seal(page, to: key.publicKey)
+        let sealed = try Sealed.seal(page, to: key.publicKey, as: "state/default.json")
         #expect(Sealed.isSealed(sealed))
         #expect(sealed.range(of: Data("search".utf8)) == nil)
-        #expect(try Sealed.open(sealed, with: key) == page)
-        // Sealed afresh each time, and closed to any other key or a changed file.
-        #expect(try Sealed.seal(page, to: key.publicKey) != sealed)
-        #expect(throws: (any Error).self) { try Sealed.open(sealed, with: Sealed.PrivateKey()) }
+        #expect(try Sealed.open(sealed, with: key, as: "state/default.json") == page)
+        // Sealed afresh each time; closed to another key, another name, a changed or unsealed file.
+        #expect(try Sealed.seal(page, to: key.publicKey, as: "state/default.json") != sealed)
+        #expect(throws: (any Error).self) { try Sealed.open(sealed, with: Sealed.PrivateKey(), as: "state/default.json") }
+        #expect(throws: (any Error).self) { try Sealed.open(sealed, with: key, as: "state/other.json") }
         var changed = sealed
         changed[changed.count - 1] ^= 1
-        #expect(throws: (any Error).self) { try Sealed.open(changed, with: key) }
-        #expect(throws: (any Error).self) { try Sealed.open(page, with: key) }
+        #expect(throws: (any Error).self) { try Sealed.open(changed, with: key, as: "state/default.json") }
+        #expect(throws: (any Error).self) { try Sealed.open(page, with: key, as: "state/default.json") }
         #expect(!Sealed.isSealed(page))
     }
 
@@ -337,19 +365,67 @@ import Testing
         #expect(Set(vault.handlerKeys.keys) == ["key", "names"])
     }
 
-    @Test func vaultSealsOldFilesInPlaceAndDropsOnesItCannotOpen() throws {
+    /// A 1.11 file: sealed to the key, without a name.
+    private func old(_ data: Data, to key: Sealed.PublicKey) throws -> Data {
+        var sender = try HPKE.Sender(recipientKey: key, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                                     info: Data("dev.mano.tabby container v1".utf8))
+        let sealed = try sender.seal(data)
+        return Sealed.oldMagic + sender.encapsulatedKey + sealed
+    }
+
+    @Test func vaultReadsOnlyWhatWasSealedForThatFile() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            .appending(path: "state", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
         let vault = Vault(key: Sealed.PrivateKey())
-        let old = dir.appending(path: "old.json"), lost = dir.appending(path: "lost.json")
-        try Data("plain".utf8).write(to: old)
-        try Sealed.seal(Data("other".utf8), to: Sealed.PrivateKey().publicKey).write(to: lost)
-        #expect(vault.read(old) == Data("plain".utf8))
-        #expect(Sealed.isSealed(try Data(contentsOf: old)))
-        #expect(vault.read(old) == Data("plain".utf8))
-        #expect(vault.read(lost) == nil)
-        #expect(!FileManager.default.fileExists(atPath: lost.path))
+        let exists = { (file: URL) in FileManager.default.fileExists(atPath: file.path) }
+        let text = Data("tabs".utf8)
+
+        let good = dir.appending(path: "good.json")
+        try #require(vault.seal(text, for: good)).write(to: good)
+        #expect(vault.read(good) == text)
+
+        // Not sealed, sealed to a lost key, or moved from another name: deleted, not read.
+        let plain = dir.appending(path: "plain.json"), lost = dir.appending(path: "lost.json"), moved = dir.appending(path: "moved.json")
+        try text.write(to: plain)
+        try Sealed.seal(text, to: Sealed.PrivateKey().publicKey, as: "state/lost.json").write(to: lost)
+        try FileManager.default.copyItem(at: good, to: moved)
+        var unopenable = 0
+        for file in [plain, lost, moved] {
+            #expect(vault.read(file, old: true) { unopenable += 1 } == nil)
+            #expect(!exists(file))
+        }
+        #expect(unopenable == 2)
+
+        // A 1.11 file is read where that's allowed, and sealed again under its name.
+        let before = dir.appending(path: "before.json")
+        try old(text, to: vault.key.publicKey).write(to: before)
+        #expect(vault.read(before, old: true) == text)
+        #expect(Sealed.isSealed(try Data(contentsOf: before)))
+        #expect(vault.read(before) == text)
+        try old(text, to: vault.key.publicKey).write(to: before)
+        #expect(vault.read(before) == nil)
+        #expect(!exists(before))
+    }
+
+    @Test func iconsAreDrawnAgainAsSmallPNGs() throws {
+        let big = NSImage(size: NSSize(width: 400, height: 200), flipped: false) { rect in
+            NSColor.systemRed.setFill(); rect.fill(); return true
+        }
+        let tiff = try #require(big.tiffRepresentation)
+        let png = try #require(IconImage.png(from: tiff))
+        #expect(IconImage.isPNG(png) && !IconImage.isPNG(tiff))
+        let drawn = try #require(NSBitmapImageRep(data: png))
+        #expect(max(drawn.pixelsWide, drawn.pixelsHigh) <= IconImage.maxPixels)
+        #expect(drawn.pixelsWide == 2 * drawn.pixelsHigh)
+        #expect(IconImage.png(from: Data("<html>not an image</html>".utf8)) == nil)
+    }
+
+    @Test func sitesAreNamedByHost() {
+        #expect(Settings.site(of: "https://www.Example.com/inbox?x=1") == "example.com")
+        #expect(Settings.site(of: "https://mail.example.com/") == "mail.example.com")
+        #expect(Settings.site(of: "favorites://") == nil)
     }
 }
 

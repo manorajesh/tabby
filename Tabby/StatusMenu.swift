@@ -10,6 +10,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let extensionIsOld: () -> Bool
     private let profileNames: () -> [String]
     private let moveProfile: (Int, Int) -> Void
+    /// The site of the page in front in Safari, for "No Thumbnails for…".
+    private let currentSite: () -> String?
     private let showGuide: () -> Void
     private let showAbout: () -> Void
     private let updater: Updater
@@ -20,7 +22,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private lazy var settingsSection: MenuSlide = MenuSlide(menu: menu, anchor: settingsRow)
 
     init(bridge: SafariBridge, isReady: @escaping () -> Bool, extensionIsOld: @escaping () -> Bool, profiles: @escaping () -> [String],
-         moveProfile: @escaping (Int, Int) -> Void,
+         moveProfile: @escaping (Int, Int) -> Void, currentSite: @escaping () -> String?,
          showGuide: @escaping () -> Void, showAbout: @escaping () -> Void, updater: Updater) {
         self.bridge = bridge
         self.updater = updater
@@ -28,6 +30,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         self.extensionIsOld = extensionIsOld
         self.profileNames = profiles
         self.moveProfile = moveProfile
+        self.currentSite = currentSite
         self.showGuide = showGuide
         self.showAbout = showAbout
         super.init()
@@ -179,10 +182,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         size.slider.onTracking = { [weak self] in self?.previewSize($0) }
         let profiles = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
         profiles.submenu = makeProfilesMenu()
+        let thumbnails = NSMenuItem(title: "Thumbnails", action: nil, keyEquivalent: "")
+        thumbnails.submenu = makeThumbnailsMenu()
         return [
             viewItem(history),
             viewItem(size),
             profiles,
+            thumbnails,
             viewItem(SwitchRow(title: "Animate Switcher", isOn: Settings.animateSwitcher) { on in
                 Settings.animateSwitcher = on
                 return on
@@ -194,11 +200,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             viewItem(SwitchRow(title: "Picture in Picture on Tab Switch", isOn: Settings.autoPictureInPicture) {
                 [weak self] on in
                 Settings.autoPictureInPicture = on
-                self?.bridge.sendHello()
-                return on
-            }),
-            viewItem(SwitchRow(title: "Page Thumbnails", isOn: Settings.thumbnails) { [weak self] on in
-                Settings.thumbnails = on
                 self?.bridge.sendHello()
                 return on
             }),
@@ -219,6 +220,65 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     /// The shortcuts switch, then the profiles in shortcut order, dragged to reorder.
+    /// Page thumbnails: whether they're taken, whether their text is hidden, and the sites
+    /// that never get one.
+    private func makeThumbnailsMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        var hide: SwitchRow?
+        menu.addItem(viewItem(SwitchRow(title: "Page Thumbnails", isOn: Settings.thumbnails) { [weak self] on in
+            Settings.thumbnails = on
+            hide?.alphaValue = on ? 1 : 0.45
+            self?.bridge.sendHello()
+            return on
+        }))
+        let hideRow = SwitchRow(title: "Hide Text in Thumbnails", isOn: Settings.hideThumbnailText) { [weak self] on in
+            Settings.hideThumbnailText = on
+            self?.bridge.sendHello()
+            return on
+        }
+        hideRow.alphaValue = Settings.thumbnails ? 1 : 0.45
+        hide = hideRow
+        menu.addItem(viewItem(hideRow))
+        menu.addItem(.separator())
+        let sites = Settings.sitesWithoutThumbnails
+        if let site = currentSite(), !sites.contains(where: { site == $0 || site.hasSuffix("." + $0) }) {
+            let add = NSMenuItem(title: "No Thumbnails for \(site)", action: #selector(addSiteWithoutThumbnails(_:)), keyEquivalent: "")
+            add.target = self
+            add.representedObject = site
+            menu.addItem(add)
+        }
+        if sites.isEmpty {
+            let none = NSMenuItem(title: "Every Site Gets a Thumbnail", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        } else {
+            let title = NSMenuItem(title: "No thumbnails for (click to allow):", action: nil, keyEquivalent: "")
+            title.isEnabled = false
+            menu.addItem(title)
+            for site in sites {
+                let item = NSMenuItem(title: site, action: #selector(removeSiteWithoutThumbnails(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = site
+                item.indentationLevel = 1
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+
+    @objc private func addSiteWithoutThumbnails(_ item: NSMenuItem) {
+        guard let site = item.representedObject as? String else { return }
+        Settings.sitesWithoutThumbnails += [site]
+        bridge.sendHello()
+    }
+
+    @objc private func removeSiteWithoutThumbnails(_ item: NSMenuItem) {
+        guard let site = item.representedObject as? String else { return }
+        Settings.sitesWithoutThumbnails.removeAll { $0 == site }
+        bridge.sendHello()
+    }
+
     private func makeProfilesMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false

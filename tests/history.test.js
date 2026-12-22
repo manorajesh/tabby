@@ -26,7 +26,7 @@ async function setup() {
         onMessage: { addListener(fn) { events["runtime.onMessage"] = fn; } },
         async sendNativeMessage(_, message) { sent.push(message); if (message.type === "state") state = message; },
     };
-    const ctx = vm.createContext({ browser: { tabs, windows, runtime }, setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
+    const ctx = vm.createContext({ URL, browser: { tabs, windows, runtime }, setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
                                   clearTimeout() {}, Date });
     vm.runInContext(source, ctx);
     await settle();
@@ -349,7 +349,73 @@ test("no screenshot of a page asking for a password, or with thumbnails off; tab
     await run("capture(1, 1)");
     assert.equal(thumbs(), 1);
     await events["port.onMessage"]({ name: "hello", userInfo: { autoPiP: true, thumbnails: false, key: "k", names: "n" } });
-    assert.deepEqual({ ...sent.find(m => m.type === "key") }, { type: "key", key: "k", names: "n", autoPiP: true, thumbnails: false });
+    assert.deepEqual({ ...sent.find(m => m.type === "key") }, { type: "key", key: "k", names: "n", autoPiP: true, thumbnails: false, hideText: true });
     await run("capture(1, 1)");
     assert.equal(thumbs(), 1);
+});
+
+test("a page's icon is fetched only from the web, or from where the page itself is", async () => {
+    const { run } = await setup();
+    const allowed = (icon, page) => run(`iconAllowed(${JSON.stringify(icon)}, new URL(${JSON.stringify(page)}))`);
+    assert.equal(await allowed("https://cdn.example.com/icon.png", "https://example.com/"), true);
+    assert.equal(await allowed("data:image/png;base64,AA==", "https://example.com/"), true);
+    for (const icon of ["http://example.com/icon.png", "https://localhost:8080/x", "https://127.0.0.1/x", "https://192.168.1.1/x",
+                        "https://10.0.0.5/x", "https://[::1]/x", "https://printer.local/x", "https://router/x",
+                        "file:///etc/hosts", "ftp://example.com/x", "not a url"]) {
+        assert.equal(await allowed(icon, "https://example.com/"), false, icon);
+    }
+    // A page on this Mac or the local network may use its own icon.
+    assert.equal(await allowed("http://localhost:3000/favicon.ico", "http://localhost:3000/app"), true);
+    assert.equal(await allowed("http://192.168.1.1/x", "http://localhost:3000/app"), false);
+});
+
+test("a site set to have no thumbnails gets none, and loses the ones it had", async () => {
+    const { tabs, sent, run, events } = await setup();
+    tabs.query = async () => [{ ...tab(1, true), url: "https://mail.example.com/inbox" }];
+    tabs.executeScript = async () => [false];
+    tabs.captureVisibleTab = async () => "data:image/jpeg;base64,AA==";
+    const count = (type) => sent.filter(m => m.type === type).length;
+    await run("capture(1, 1)");
+    assert.equal(count("thumb"), 1);
+    await events["port.onMessage"]({ name: "hello", userInfo: { key: "k", names: "n", hideText: false, noThumbnails: ["Example.com"] } });
+    assert.equal(sent.find(m => m.type === "key").hideText, false);
+    await run("capture(1, 1)");
+    assert.equal(count("thumb"), 1);
+    assert.equal(await run(`withoutThumbnail("https://notexample.com/")`), false);
+});
+
+test("a picture that hasn't changed isn't sent again, and a tab still loading waits for its page", async () => {
+    const { tabs, sent, run, events, activate, timeouts } = await setup();
+    // The handler says when a thumbnail is on disk.
+    const native = sent.push.bind(sent);
+    sent.push = (message) => { native(message); return sent.length; };
+    await run(`send = async (message) => { browser.runtime.sendNativeMessage("", message); return message.type === "thumb" ? { stored: true } : {}; }`);
+    let picture = "data:image/jpeg;base64,AAAA";
+    tabs.query = async () => [tab(1, true)];
+    tabs.executeScript = async () => [false];
+    tabs.captureVisibleTab = async () => picture;
+    const thumbs = () => sent.filter(m => m.type === "thumb").length;
+    await run("capture(1, 1)");
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 1);
+    picture = "data:image/jpeg;base64,AAAB";
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 2);
+    // tabby deleted its thumbnails (a setting changed): the same picture is wanted again.
+    await events["port.onMessage"]({ name: "hello", userInfo: { key: "k", names: "n" } });
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 3);
+    // So is a closed tab's id, if Safari gives it to another tab.
+    await run("drop(1)");
+    await run("capture(1, 1)");
+    assert.equal(thumbs(), 4);
+
+    const delay = () => timeouts.filter(t => t.ms === 250 || t.ms === 3000).at(-1).ms;
+    events["tabs.onUpdated"](2, { status: "loading" }, { ...tab(2), status: "loading" });
+    activate(2);
+    assert.equal(delay(), 3000);
+    events["tabs.onUpdated"](2, { status: "complete" }, { ...tab(2), status: "complete" });
+    activate(1);
+    activate(2);
+    assert.equal(delay(), 250);
 });

@@ -11,7 +11,7 @@ final class TabStore {
     }
 
     private(set) var profiles: [String: ProfileState] = [:]
-    private var thumbs: [String: (date: Date, image: CGImage)] = [:]
+    private var thumbs: [String: (date: Date, image: Thumbnail)] = [:]
     let favicons = FaviconCache()
     /// Opens the container's files; nil in tests, which hold their states in memory.
     private let vault: Vault?
@@ -28,12 +28,7 @@ final class TabStore {
         let vault = Vault.load()
         self.vault = vault
         favicons.vault = vault
-        // Icon files used to be named by a plain hash of their address.
-        if !UserDefaults.standard.bool(forKey: "iconNamesKeyed") {
-            if let icons = Shared.iconsDir { try? FileManager.default.removeItem(at: icons) }
-            UserDefaults.standard.set(true, forKey: "iconNamesKeyed")
-        }
-        Self.sealOldFiles(with: vault)
+        Self.bringForward(with: vault)
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let observer = Unmanaged.passUnretained(self).toOpaque()
         for name in [Shared.stateChangedNote, Shared.thumbsChangedNote, Shared.needKeyNote] {
@@ -57,9 +52,13 @@ final class TabStore {
             // GCD, not a Task: main-actor tasks wait while a menu tracks, and the sliders are in one.
             let work = DispatchWorkItem {
                 MainActor.assumeIsolated {
-                    if !Settings.thumbnails { self?.deleteThumbnails() }
-                    self?.thumbs.removeAll()
-                    self?.reloadThumbs()
+                    guard let self else { return }
+                    // Pictures taken under the old settings go: all of them, or the ones showing text.
+                    let kept = Settings.thumbnails ? Settings.hideThumbnailText : nil
+                    if kept != self.thumbnailsKept { self.deleteThumbnails() }
+                    self.thumbnailsKept = kept
+                    self.thumbs.removeAll()
+                    self.reloadThumbs()
                 }
             }
             self?.settingsWork = work
@@ -69,6 +68,8 @@ final class TabStore {
         reloadState()
     }
 
+    /// Whether the thumbnails on disk were taken with their text hidden; nil with thumbnails off.
+    private var thumbnailsKept: Bool? = Settings.thumbnails ? Settings.hideThumbnailText : nil
     private var settingsWork: DispatchWorkItem?
     private var settingsObservation: NotificationCenter.ObservationToken?
 
@@ -110,7 +111,7 @@ final class TabStore {
         var loaded: [String: ProfileState] = [:]
         var wrongKey = false
         for file in files where file.pathExtension == "json" {
-            if let data = vault?.read(file, unopenable: { wrongKey = true }),
+            if let data = vault?.read(file, old: true, unopenable: { wrongKey = true }),
                let state = try? decoder.decode(ProfileState.self, from: data) {
                 loaded[state.profile] = state
             }
@@ -146,10 +147,10 @@ final class TabStore {
         else { return }
         var changed = false
         for file in files where file.pathExtension == "json" {
-            guard let data = vault?.read(file), var state = try? JSONDecoder().decode(ProfileState.self, from: data),
+            guard let data = vault?.read(file, old: true), var state = try? JSONDecoder().decode(ProfileState.self, from: data),
                   state.windows.contains(where: { $0.isPrivate == true }) else { continue }
             state.windows.removeAll { $0.isPrivate == true }
-            guard let scrubbed = (try? JSONEncoder().encode(state)).flatMap({ vault?.seal($0) }) else { continue }
+            guard let scrubbed = (try? JSONEncoder().encode(state)).flatMap({ vault?.seal($0, for: file) }) else { continue }
             do { try scrubbed.write(to: file, options: .atomic); changed = true } catch {
                 log.error("private windows: \(error.localizedDescription, privacy: .public)")
             }
@@ -163,23 +164,24 @@ final class TabStore {
         start > 0 && profiles.values.contains { $0.updatedAt >= start && $0.version != version }
     }
 
-    /// Files from before tabby encrypted the container, or that nothing asks for any more (an
-    /// old icon, a closed profile's thumbnail), are sealed where they are; ones sealed to a key
-    /// since lost are deleted.
-    private static func sealOldFiles(with vault: Vault) {
-        DispatchQueue.global(qos: .utility).async {
-            let fm = FileManager.default
-            let dirs = [Shared.stateDir, Shared.thumbsDir, Shared.iconsDir,
-                        Shared.iconsDir?.appending(path: "private", directoryHint: .isDirectory)].compactMap { $0 }
-            for dir in dirs {
-                let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
-                for file in files where (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
-                    guard let handle = try? FileHandle(forReadingFrom: file) else { continue }
-                    let head = (try? handle.read(upToCount: Sealed.magic.count)) ?? Data()
-                    try? handle.close()
-                    // Sealed files are opened (and checked) when they're wanted.
-                    if !Sealed.isSealed(head) { _ = vault.read(file) }
-                }
+    /// Once, coming from 1.11: its thumbnails go (they show the page's text, larger than cards
+    /// need), and its icons, which were the sites' own files, are drawn again as tabby's PNGs.
+    /// State files are brought forward as they're read. After this, a file that isn't sealed
+    /// under its own name is deleted wherever it's found.
+    private static func bringForward(with vault: Vault) {
+        let done = "containerSealedByName"
+        guard !UserDefaults.standard.bool(forKey: done) else { return }
+        UserDefaults.standard.set(true, forKey: done)
+        let fm = FileManager.default
+        if let thumbs = Shared.thumbsDir { try? fm.removeItem(at: thumbs) }
+        let dirs = [Shared.iconsDir, Shared.iconsDir?.appending(path: "private", directoryHint: .isDirectory)].compactMap { $0 }
+        for dir in dirs {
+            let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+            for file in files where (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                guard let data = try? Data(contentsOf: file), !Sealed.isSealed(data) else { continue }
+                if let icon = try? Sealed.openOld(data, with: vault.key), let png = IconImage.png(from: icon),
+                   let sealed = vault.seal(png, for: file), (try? sealed.write(to: file, options: .atomic)) != nil { continue }
+                try? fm.removeItem(at: file)
             }
         }
     }
@@ -212,13 +214,15 @@ final class TabStore {
         let names = wanted
         guard let vault else { return }
         decodeQueue.async { [weak self] in
-            var changes: [String: (date: Date, image: CGImage)?] = [:]
+            var changes: [String: (date: Date, image: Thumbnail)?] = [:]
             for name in names {
                 let url = dir.appending(path: name)
                 guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                 else { if known[name] != nil { changes[name] = .some(nil) }; continue }
                 if let cached = known[name], cached >= date { continue }
-                if let image = Self.decode(url, size: size, vault: vault) { changes[name] = (date, image) }
+                // Each picture's working memory goes before the next one is read.
+                let image = autoreleasepool { Self.decode(url, size: size, vault: vault).flatMap(Thumbnail.init) }
+                if let image { changes[name] = (date, image) }
             }
             guard !changes.isEmpty else { return }
             DispatchQueue.main.async { self?.apply(changes, size: size) }
@@ -235,7 +239,7 @@ final class TabStore {
     private var decodeSize: DecodeSize?
 
     /// Takes decoded thumbnails that are still wanted and newer than what's held.
-    private func apply(_ changes: [String: (date: Date, image: CGImage)?], size: DecodeSize) {
+    private func apply(_ changes: [String: (date: Date, image: Thumbnail)?], size: DecodeSize) {
         guard size == decodeSize else { return } // decoded for a switcher size that has since changed
         var changed = false
         for (name, change) in changes where wantedThumbs.contains(name) {
@@ -257,7 +261,9 @@ final class TabStore {
     /// Decodes a thumbnail at exactly the pixel size the overlay draws it (aspect-fill), using
     /// ImageIO's high-quality downscaler: sharp on screen, and no larger in memory than needed.
     nonisolated private static func decode(_ url: URL, size: DecodeSize, vault: Vault) -> CGImage? {
-        guard let data = vault.read(url), let source = CGImageSourceCreateWithData(data as CFData, nil),
+        // The handler writes JPEGs, and nothing else is given to the decoder.
+        guard let data = vault.read(url), IconImage.isJPEG(data),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceTypeIdentifierHint: "public.jpeg"] as CFDictionary),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? CGFloat, let h = props[kCGImagePropertyPixelHeight] as? CGFloat,
               w > 0, h > 0
@@ -274,7 +280,7 @@ final class TabStore {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    func thumbnail(profile: String, tabID: Int) -> CGImage? {
+    func thumbnail(profile: String, tabID: Int) -> Thumbnail? {
         thumbs[Shared.thumbName(profile: profile, tabID: tabID)]?.image
     }
 
@@ -387,7 +393,9 @@ final class FaviconCache {
         queue.async { [weak self] in
             var loaded: [String: NSImage] = [:]
             for name in missing {
-                if let data = vault.read(dir.appending(path: name)), let image = NSImage(data: data), image.isValid { loaded[name] = image }
+                // The handler writes PNGs it drew itself, and nothing else is given to the decoder.
+                if let data = vault.read(dir.appending(path: name)), IconImage.isPNG(data),
+                   let image = NSImage(data: data), image.isValid { loaded[name] = image }
             }
             DispatchQueue.main.async { self?.finish(missing, loaded: loaded) }
         }
