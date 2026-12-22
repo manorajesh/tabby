@@ -193,7 +193,7 @@ private struct ToastView: View {
             ZStack {
                 if model.shown {
                     if contrast == .increased || reduceTransparency {
-                        pill.background(Glass.solid(darkText: false), in: .capsule(style: .circular))
+                        pill.background(Glass.solid, in: .capsule(style: .circular))
                             .overlay { if contrast == .increased { Capsule(style: .circular).strokeBorder(.white, lineWidth: 1) } }
                     } else {
                         pill.glassEffect(.regular.tint(.black.opacity(0.32)), in: .capsule)
