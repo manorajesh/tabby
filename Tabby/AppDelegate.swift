@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             app.run()
             return
         }
+        // Turned off last time, but not yet with macOS: a login still opened tabby.
+        if LoginItem.finishTurningOffAtLaunch() { exit(0) }
         // Launch at Login is a launch agent, which brings tabby back after a crash; a copy opened any
         // other way hands over to it, so the running copy is always the one launchd watches.
         LoginItem.migrate()
@@ -59,12 +61,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bridge.onFrontmostChange = { [weak self] isSafari in
             guard let self else { return }
             keys.setSafariFrontmost(isSafari)
+            if isSafari { updater.checkIfDue() }
+        }
+        // Timers stand still while the Mac sleeps.
+        let workspace = NSWorkspace.shared
+        wakeObservation = workspace.notificationCenter.addObserver(of: workspace, for: .didWake) {
+            [weak self] _ in self?.updater.checkIfDue()
         }
         bridge.onExtensionStateChange = { [weak self] in self?.stateChanged() }
         // Windows hidden for profile shortcuts come back when Safari reopens: hide them again.
         bridge.onLaunch = { [weak self] in self?.profiles.safariLaunched() }
         bridge.onQuit = { [weak self] in self?.store.forgetSession() }
-        if SafariBridge.safariStart == 0 { store.forgetSession() }
         bridge.handlerKeys = { [weak self] in self?.store.handlerKeys ?? [:] }
         // Any process can post the notification behind this: answer at most every two seconds.
         store.onNeedKey = { [weak self] in
@@ -76,23 +83,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         profiles.onWindowFailure = { [weak self] frame, name in
             guard let self else { return }
             if toast == nil { toast = CopyToast() }
-            toast?.show(over: frame, text: name.map(CopyToast.firstWindow) ?? CopyToast.profileFailure)
+            toast?.show(name.map(CopyToast.Message.firstWindow) ?? .profileFailure, over: frame)
         }
         profiles.pruneHiddenWindows()
         bridge.onAutomationChange = { [weak self] in self?.updateStatusIcon() }
-        keys.setSafariFrontmost(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == SafariBridge.bundleID)
+        bridge.mayPromptForAutomation = { [weak self] in self?.onboarding?.hasReachedSafariControl ?? true }
+        let safariInFront = workspace.frontmostApplication?.bundleIdentifier == SafariBridge.bundleID
+        keys.setSafariFrontmost(safariInFront)
         bridge.refreshExtensionState()
         stateChanged()
 
         setUpStatusItem()
         updater.start()
         showOnboardingOnFirstLaunch()
+        // Now that it's known whether the setup guide is open.
+        if safariInFront { bridge.checkAutomationPermission() }
     }
 
     /// No Safari window stays hidden after tabby quits.
     func applicationWillTerminate(_ notification: Notification) {
         profiles.restoreHiddenWindowsBeforeQuitting()
         SystemShortcuts.resume()
+        LoginItem.finishTurningOff()
     }
 
     /// Opening Tabby again while it runs (from Finder or Spotlight) brings up the setup guide.
@@ -138,15 +150,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Copy link
 
     /// Shift-Command-C: copies the current page's URL and confirms with a toast. Safari's own
-    /// answer is exact; without Safari control, the extension's last report of the window is used.
+    /// answer is exact; when it can't be asked, the extension's last report of the window is used.
     /// Option-Shift-Command-C copies `[title](url)` instead.
     private func copyLink(asMarkdown: Bool = false) {
         let window = bridge.focusedWindow()
         let context = store.context(windowTitle: window?.title)
         let tab = context?.tabs.first
         Task.immediate {
-            let page = await bridge.currentPage(title: asMarkdown)
-            copyLink(asMarkdown: asMarkdown, url: page.url ?? tab?.url, title: page.title ?? tab?.title, over: window?.frame)
+            let page = FrontPage.toCopy(safari: await bridge.currentPage(title: asMarkdown), reported: tab)
+            copyLink(asMarkdown: asMarkdown, url: page.url, title: page.title, over: window?.frame)
         }
     }
 
@@ -167,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if toast == nil { toast = CopyToast() }
-        toast?.show(over: frame, text: asMarkdown ? CopyToast.markdownText : CopyToast.text)
+        toast?.show(asMarkdown ? .markdown : .url, over: frame)
     }
 
     // MARK: Login item
@@ -231,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var showsWarning = false
     private var settingsObservation: NotificationCenter.ObservationToken?
+    private var wakeObservation: NotificationCenter.ObservationToken?
 
     /// The cat, with an exclamation mark beside it when something needs attention, and a small dot
     /// at its lower right on a dev build.

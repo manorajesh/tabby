@@ -11,7 +11,7 @@ final class TabStore {
     }
 
     private(set) var profiles: [String: ProfileState] = [:]
-    private var thumbs: [String: (date: Date, image: Thumbnail)] = [:]
+    private var thumbs: [String: Picture] = [:]
     let favicons = FaviconCache()
     /// Opens the container's files; nil in tests, which hold their states in memory.
     private let vault: Vault?
@@ -55,34 +55,65 @@ final class TabStore {
                     guard let self else { return }
                     // Pictures taken under the old settings go: all of them, or the ones showing text.
                     let kept = Settings.thumbnails ? Settings.hideThumbnailText : nil
-                    if kept != self.thumbnailsKept { self.deleteThumbnails() }
+                    if kept != self.thumbnailsKept {
+                        self.deleteThumbnails()
+                        self.thumbs.removeAll()
+                    }
                     self.thumbnailsKept = kept
-                    self.thumbs.removeAll()
                     self.reloadThumbs()
                 }
             }
             self?.settingsWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
         }
+        // A display with more pixels needs larger pictures. This is also posted when nothing that
+        // matters here has changed.
+        screensObservation = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.decodeSize != .current else { return }
+                self.reloadThumbs()
+            }
+        }
         favicons.onLoad = { [weak self] in self?.onChange?() }
-        reloadState()
+        // Safari quit while tabby wasn't running.
+        let start = Self.safariStart()
+        if start == .infinity { deleteThumbnails() }
+        reloadState(since: start)
     }
 
     /// Whether the thumbnails on disk were taken with their text hidden; nil with thumbnails off.
     private var thumbnailsKept: Bool? = Settings.thumbnails ? Settings.hideThumbnailText : nil
     private var settingsWork: DispatchWorkItem?
     private var settingsObservation: NotificationCenter.ObservationToken?
+    private var screensObservation: (any NSObjectProtocol)?
 
     /// A store holding `states`, without watching the shared container: for tests.
-    init(states: [ProfileState]) {
+    init(states: [ProfileState], since start: Double = 0) {
         vault = nil
-        update(states)
+        update(states, since: start)
     }
 
-    /// For tests: what the extension reports next.
-    func update(_ states: [ProfileState]) {
-        profiles = Dictionary(states.map { ($0.profile, $0) }) { a, _ in a }
+    /// For tests: what the extension reports next, to a Safari that started at `start`.
+    func update(_ states: [ProfileState], since start: Double = 0) {
+        profiles = Dictionary(states.map { ($0.profile, Self.current($0, since: start)) }) { a, _ in a }
         noteFocus()
+    }
+
+    /// When the running Safari started, in the extension's milliseconds: a state from before that
+    /// is another session's. Past everything if Safari isn't running; 0 if macOS doesn't say when.
+    private static func safariStart() -> Double {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: SafariBridge.bundleID)
+        return running.isEmpty ? .infinity : SafariBridge.safariStart
+    }
+
+    /// `state` without its windows if it's from an earlier Safari session: those tabs are gone, and
+    /// Safari gives their ids to others. What it says about the profile still holds.
+    nonisolated static func current(_ state: ProfileState, since start: Double) -> ProfileState {
+        guard state.updatedAt < start else { return state }
+        var state = state
+        state.windows = []
+        return state
     }
 
     /// The window each profile last reported as focused, and when. Safari reports no focused
@@ -99,63 +130,69 @@ final class TabStore {
         }
     }
 
+    /// Whether the extension has ever reported. It has even if Safari reopened a moment ago and no
+    /// profile has any windows yet: the extension isn't missing, its first report is on the way.
     var hasState: Bool { !profiles.isEmpty }
 
     // MARK: Loading
 
-    func reloadState() {
-        guard let dir = Shared.stateDir,
+    /// While Safari runs, what the extension reports is this session's, whatever the clock says:
+    /// dates are compared only as tabby opens, for a Safari that quit without it.
+    func reloadState() { reloadState(since: Self.safariStart() == .infinity ? .infinity : 0) }
+
+    private func reloadState(since start: Double) {
+        guard let dir = Shared.stateDir, let vault,
               let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         else { return }
-        let decoder = JSONDecoder()
-        var loaded: [String: ProfileState] = [:]
         var wrongKey = false
-        for file in files where file.pathExtension == "json" {
-            if let data = vault?.read(file, old: true, unopenable: { wrongKey = true }),
-               let state = try? decoder.decode(ProfileState.self, from: data) {
-                loaded[state.profile] = state
-            }
-        }
+        let (loaded, ended) = Self.states(in: files, vault: vault, since: start) { wrongKey = true }
         if wrongKey {
             log.error("a state file was sealed to another key")
             onNeedKey?()
         }
+        for profile in ended { deleteThumbnails(of: profile) }
         profiles = loaded
         noteFocus()
         favicons.load(for: loaded.values.flatMap { $0.windows.flatMap(\.tabs) })
         reloadThumbs()
     }
 
-    /// Safari has quit: no picture of a page outlives the session it was taken in, and private
-    /// windows' tabs leave the files the extension wrote.
+    /// Reads the profiles' state files. One from before the running Safari started is emptied of
+    /// its windows, on disk too, so no list of tabs outlives its session; those profiles are in
+    /// `ended`. The rest of the file stays: profiles keep their names and shortcuts by it.
+    static func states(in files: [URL], vault: Vault, since start: Double,
+                       unopenable: (() -> Void)? = nil) -> (states: [String: ProfileState], ended: [String]) {
+        var states: [String: ProfileState] = [:], ended: [String] = []
+        for file in files where file.pathExtension == "json" {
+            guard let data = vault.read(file, old: true, unopenable: unopenable),
+                  let read = try? JSONDecoder().decode(ProfileState.self, from: data) else { continue }
+            let state = current(read, since: start)
+            states[state.profile] = state
+            guard state != read else { continue }
+            ended.append(state.profile)
+            guard let sealed = (try? JSONEncoder().encode(state)).flatMap({ vault.seal($0, for: file) }) else { continue }
+            do { try sealed.write(to: file, options: .atomic) } catch {
+                log.error("ended session: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return (states, ended)
+    }
+
+    /// Safari has quit: no picture of a page and no list of tabs outlives its session.
     func forgetSession() {
         deleteThumbnails()
         thumbs.removeAll()
-        forgetPrivateWindows()
-        onChange?()
+        // Whether or not macOS still lists Safari as running.
+        reloadState(since: .infinity)
     }
 
-    private func deleteThumbnails() {
+    /// Deletes one profile's thumbnails, or all of them.
+    private func deleteThumbnails(of profile: String? = nil) {
         guard let dir = Shared.thumbsDir,
               let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-        for file in files { try? FileManager.default.removeItem(at: file) }
-    }
-
-    private func forgetPrivateWindows() {
-        guard let dir = Shared.stateDir,
-              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-        else { return }
-        var changed = false
-        for file in files where file.pathExtension == "json" {
-            guard let data = vault?.read(file, old: true), var state = try? JSONDecoder().decode(ProfileState.self, from: data),
-                  state.windows.contains(where: { $0.isPrivate == true }) else { continue }
-            state.windows.removeAll { $0.isPrivate == true }
-            guard let scrubbed = (try? JSONEncoder().encode(state)).flatMap({ vault?.seal($0, for: file) }) else { continue }
-            do { try scrubbed.write(to: file, options: .atomic); changed = true } catch {
-                log.error("private windows: \(error.localizedDescription, privacy: .public)")
-            }
+        for file in files where profile.map({ file.lastPathComponent.hasPrefix($0 + "_") }) ?? true {
+            try? FileManager.default.removeItem(at: file)
         }
-        if changed { reloadState() }
     }
 
     /// Whether a profile's extension running in this Safari session is from another version of
@@ -190,64 +227,91 @@ final class TabStore {
     static var hasReceivedPreview: Bool { UserDefaults.standard.bool(forKey: previewKey) }
     private static let previewKey = "hasReceivedPreview"
 
-    /// Decodes new or changed thumbnails for tabs that are in some window's top list; drops the rest.
+    /// The window of each profile whose pictures are held: the last focused one, or the only one.
+    /// Every window of every profile would hold several times the pictures the switcher shows;
+    /// another window's are read when it's focused, well before a Control-Tab in most cases.
+    var picturedWindows: [(profile: String, window: WindowState)] {
+        profiles.values.compactMap { state in
+            // Safari reports tabs it loads ahead of time in no window (id -1).
+            let windows = state.windows.filter { $0.id >= 0 }
+            let window = windows.count == 1 ? windows[0] : windows.first { $0.id == lastFocused[state.profile]?.window }
+            return window.map { (state.profile, $0) }
+        }
+    }
+
+    /// Decodes new or changed thumbnails for the top tabs of the windows in `picturedWindows`; the
+    /// rest are dropped once those are in, so no card is left without its picture in between.
     func reloadThumbs() {
         var wanted = Set<String>()
-        for state in profiles.values {
-            for window in state.windows where Settings.thumbnails {
-                for tab in window.tabs.prefix(Settings.historySize) {
-                    wanted.insert(Shared.thumbName(profile: state.profile, tabID: tab.id))
-                }
+        for (profile, window) in picturedWindows where Settings.thumbnails {
+            for tab in window.tabs.prefix(Settings.historySize) {
+                wanted.insert(Shared.thumbName(profile: profile, tabID: tab.id))
             }
         }
         wantedThumbs = wanted
-        thumbs = thumbs.filter { wanted.contains($0.key) }
+        if wanted.isEmpty { thumbs.removeAll() }
         onChange?()
 
         // Checking files and decoding happen off the main thread, so a thumbnail arriving while
         // the switcher is up never holds up a frame.
         guard let dir = Shared.thumbsDir else { return }
-        let known = thumbs.mapValues(\.date)
-        let size = DecodeSize(target: OverlayPanel.Metrics.current.maxThumbSize,
-                              backing: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)
+        let known = thumbs
+        let size = DecodeSize.current
         decodeSize = size
         let names = wanted
-        guard let vault else { return }
+        guard let vault, !names.isEmpty else { return }
         decodeQueue.async { [weak self] in
-            var changes: [String: (date: Date, image: Thumbnail)?] = [:]
+            var changes: [String: Picture?] = [:]
             for name in names {
                 let url = dir.appending(path: name)
                 guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                else { if known[name] != nil { changes[name] = .some(nil) }; continue }
-                if let cached = known[name], cached >= date { continue }
+                else { changes[name] = .some(nil); continue }
+                if known[name]?.isCurrent(date: date, size: size) == true { continue }
                 // Each picture's working memory goes before the next one is read.
                 let image = autoreleasepool { Self.decode(url, size: size, vault: vault).flatMap(Thumbnail.init) }
-                if let image { changes[name] = (date, image) }
+                if let image { changes[name] = Picture(date: date, size: size, image: image) }
             }
-            guard !changes.isEmpty else { return }
-            DispatchQueue.main.async { self?.apply(changes, size: size) }
+            DispatchQueue.main.async { self?.apply(changes, for: names, size: size) }
         }
     }
 
-    nonisolated private struct DecodeSize: Equatable {
+    nonisolated struct DecodeSize: Equatable {
         let target: CGSize
         let backing: CGFloat
+
+        /// What the switcher needs now: its size setting, on the sharpest display.
+        @MainActor static var current: DecodeSize {
+            DecodeSize(target: OverlayPanel.Metrics.current.maxThumbSize,
+                       backing: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)
+        }
+    }
+
+    /// A decoded thumbnail, the date of its file and the size it was decoded for.
+    nonisolated struct Picture {
+        let date: Date
+        let size: DecodeSize
+        let image: Thumbnail
+
+        /// Whether this is what decoding a file of `date` for `size` would give again.
+        func isCurrent(date: Date, size: DecodeSize) -> Bool { self.date >= date && self.size == size }
     }
 
     private let decodeQueue = DispatchQueue(label: "dev.mano.tabby.thumbs", qos: .userInitiated)
     private var wantedThumbs = Set<String>()
     private var decodeSize: DecodeSize?
 
-    /// Takes decoded thumbnails that are still wanted and newer than what's held.
-    private func apply(_ changes: [String: (date: Date, image: Thumbnail)?], size: DecodeSize) {
+    /// Takes decoded thumbnails that are still wanted and newer than what's held, then lets go of
+    /// the ones not among `names`, unless other ones have been asked for since.
+    private func apply(_ changes: [String: Picture?], for names: Set<String>, size: DecodeSize) {
         guard size == decodeSize else { return } // decoded for a switcher size that has since changed
         var changed = false
+        defer { if names == wantedThumbs { thumbs = thumbs.filter { names.contains($0.key) } } }
         for (name, change) in changes where wantedThumbs.contains(name) {
             guard let change else {
                 if thumbs.removeValue(forKey: name) != nil { changed = true }
                 continue
             }
-            if let cached = thumbs[name], cached.date >= change.date { continue }
+            if thumbs[name]?.isCurrent(date: change.date, size: size) == true { continue }
             thumbs[name] = change
             changed = true
         }

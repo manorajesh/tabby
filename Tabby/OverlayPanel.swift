@@ -268,7 +268,7 @@ final class OverlayPanel: NSPanel {
             }
         }
         CATransaction.commit()
-        // Hand it to the render server now, before tabby blocks on Safari.
+        // Hand it to the render server now, without waiting for the rest of this run loop turn.
         CATransaction.flush()
         withAnimation(.spring(duration: duration, bounce: bounce)) {
             model.contentBlur = appearing ? 0 : Self.contentBlur

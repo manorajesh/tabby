@@ -27,8 +27,6 @@ enum StatusColor {
     }
 }
 
-/// A clickable menu row with a status symbol on the right, lined up with the switches: a soft
-/// green check when all's well, a soft red mark when something needs doing.
 /// A menu row that Return or Space presses while the keyboard has it highlighted, as they do an
 /// ordinary menu item. The menu makes the highlighted row first responder.
 class PressableMenuRow: NSView {
@@ -45,6 +43,8 @@ class PressableMenuRow: NSView {
     }
 }
 
+/// A clickable menu row with a status symbol on the right, lined up with the switches: a soft
+/// green check when all's well, a soft red mark when something needs doing.
 final class StatusMenuRow: PressableMenuRow {
     private let label = NSTextField(labelWithString: "")
     private let isGood: Bool
@@ -308,6 +308,13 @@ final class SwitchRow: PressableMenuRow {
     private let toggle = MenuSwitch()
     /// Applies the change and returns the resulting state.
     private let onChange: (Bool) -> Bool
+    /// Off, the row is dimmed and nothing flips its switch.
+    var isEnabled = true {
+        didSet {
+            alphaValue = isEnabled ? 1 : 0.45
+            toggle.isEnabled = isEnabled
+        }
+    }
 
     init(title: String, isOn: Bool, onChange: @escaping (Bool) -> Bool) {
         self.onChange = onChange
@@ -339,6 +346,7 @@ final class SwitchRow: PressableMenuRow {
     }
 
     override func press() {
+        guard isEnabled else { return }
         toggle.state = onChange(toggle.state != .on) ? .on : .off
     }
 }
@@ -384,12 +392,13 @@ final class MenuSwitch: NSControl {
     override func mouseDown(with event: NSEvent) {}
 
     override func mouseUp(with event: NSEvent) {
-        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        guard isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         state = state == .on ? .off : .on
         sendAction(action, to: target)
     }
 
     override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
         state = state == .on ? .off : .on
         sendAction(action, to: target)
         return true

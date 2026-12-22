@@ -8,6 +8,9 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
     private let bridge: SafariBridge
     private let onClose: () -> Void
     private var step = Step.welcome
+    /// Whether the page that explains Safari control has been shown: macOS's prompt for it waits
+    /// for that.
+    private(set) var hasReachedSafariControl = false
     private var refreshTask: Task<Void, Never>?
     private var automation = SafariBridge.AutomationState.notAsked
 
@@ -94,6 +97,7 @@ final class OnboardingWindow: NSWindowController, NSWindowDelegate {
 
     private func show(_ newStep: Step) {
         step = newStep
+        if step.rawValue >= Step.safariControl.rawValue { hasReachedSafariControl = true }
         body.arrangedSubviews.forEach { $0.removeFromSuperview() }
         switch step {
         case .welcome: welcomePage()

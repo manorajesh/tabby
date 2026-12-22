@@ -219,7 +219,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         ]
     }
 
-    /// The shortcuts switch, then the profiles in shortcut order, dragged to reorder.
     /// Page thumbnails: whether they're taken, whether their text is hidden, and the sites
     /// that never get one.
     private func makeThumbnailsMenu() -> NSMenu {
@@ -228,7 +227,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         var hide: SwitchRow?
         menu.addItem(viewItem(SwitchRow(title: "Page Thumbnails", isOn: Settings.thumbnails) { [weak self] on in
             Settings.thumbnails = on
-            hide?.alphaValue = on ? 1 : 0.45
+            hide?.isEnabled = on
             self?.bridge.sendHello()
             return on
         }))
@@ -237,7 +236,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             self?.bridge.sendHello()
             return on
         }
-        hideRow.alphaValue = Settings.thumbnails ? 1 : 0.45
+        hideRow.isEnabled = Settings.thumbnails
         hide = hideRow
         menu.addItem(viewItem(hideRow))
         menu.addItem(.separator())
@@ -279,6 +278,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         bridge.sendHello()
     }
 
+    /// The shortcuts switch, then the profiles in shortcut order, dragged to reorder.
     private func makeProfilesMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false

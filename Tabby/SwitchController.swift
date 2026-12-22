@@ -16,6 +16,9 @@ final class SwitchController {
         var context: TabStore.Context
         var selected: Int
         var windowFrame: NSRect?
+        let reverse: Bool
+        /// The tab in front as the switch began; any of the rest once that one is closed.
+        var front: [TabInfo]
     }
 
     /// Delay after Tab is released (with Control still held) before the overlay appears.
@@ -35,6 +38,8 @@ final class SwitchController {
     private let overlay = OverlayPanel()
     private var session: Session?
     private var pendingShow: DispatchWorkItem?
+    /// Asks Safari whether the session is about the window in front.
+    private var frontCheck: Task<Void, Never>?
     var keys: KeyTap?
 
     init(store: TabStore, bridge: SafariBridge) {
@@ -48,6 +53,7 @@ final class SwitchController {
         }
         overlay.onHover = { [weak self] index in
             guard let self, self.session != nil else { return }
+            self.frontCheck?.cancel()
             self.session?.selected = index
             self.overlay.select(index)
         }
@@ -96,9 +102,32 @@ final class SwitchController {
             return
         }
         context.tabs = Array(context.tabs.prefix(Settings.historySize))
-        session = Session(context: context, selected: reverse ? context.tabs.count - 1 : 1, windowFrame: window?.frame)
+        session = Session(context: context, selected: reverse ? context.tabs.count - 1 : 1, windowFrame: window?.frame,
+                          reverse: reverse, front: [context.tabs[0]])
         scheduleShow(after: holdDelay)
         bridge.requestCapture(profile: context.profile)
+        checkFront(current: context.tabs[0], reverse: reverse)
+    }
+
+    /// The extension keeps reporting the last window it saw in front, even behind one it can't see
+    /// (a private one). Safari itself is asked meanwhile, and nothing waits for the answer: if the
+    /// page in front isn't in any window tabby knows, Safari's own tab order takes over. Not once
+    /// the user has moved the selection or let go.
+    private func checkFront(current: TabInfo, reverse: Bool) {
+        frontCheck = Task.immediate {
+            let isUnknown = { [store, bridge] in
+                guard let page = await bridge.currentPage(title: true) else { return false }
+                return page.isUnknown(current: current, known: store.profiles.values.flatMap { $0.windows.compactMap(\.tabs.first) })
+            }
+            guard await isUnknown() else { return }
+            // A page that has just loaded reaches the store a moment after Safari shows it.
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard await isUnknown(), !Task.isCancelled, session != nil else { return }
+            log.info("the front window isn't one the extension sees: Safari's own tab order")
+            keys?.endSession()
+            cancel()
+            bridge.cycleInTabOrder(reverse: reverse)
+        }
     }
 
     private func step(reverse: Bool, isRepeat: Bool) {
@@ -106,6 +135,7 @@ final class SwitchController {
         let n = s.context.tabs.count
         // The first auto-repeat of a held Tab only reveals the overlay; later repeats cycle.
         if !(isRepeat && !overlay.isShown) {
+            frontCheck?.cancel()
             s.selected = ((s.selected + (reverse ? -1 : 1)) % n + n) % n
         }
         session = s
@@ -118,6 +148,7 @@ final class SwitchController {
 
     private func move(_ direction: KeyTap.Direction) {
         guard var s = session else { return }
+        frontCheck?.cancel()
         if !overlay.isShown { show() }
         let n = s.context.tabs.count
         switch direction {
@@ -133,7 +164,9 @@ final class SwitchController {
     /// place. With fewer than two tabs left there's nothing to switch to, and it goes.
     private func closeSelected() {
         guard var s = session, s.context.tabs.indices.contains(s.selected) else { return }
+        frontCheck?.cancel()
         let tab = s.context.tabs.remove(at: s.selected)
+        if s.front.contains(where: { $0.id == tab.id }) { s.front = s.context.tabs }
         // Safari's tab positions after it move up by one.
         for i in s.context.tabs.indices where s.context.tabs[i].index > tab.index { s.context.tabs[i].index -= 1 }
         store.markClosed(profile: s.context.profile, windowId: s.context.windowId, tabID: tab.id)
@@ -155,6 +188,7 @@ final class SwitchController {
     /// Mutes or unmutes the selected tab; the card shows it at once, ahead of Safari's update.
     private func toggleMute() {
         guard var s = session, s.context.tabs.indices.contains(s.selected) else { return }
+        frontCheck?.cancel()
         if !overlay.isShown { show() }
         let muted = !(s.context.tabs[s.selected].muted ?? false)
         s.context.tabs[s.selected].muted = muted
@@ -185,19 +219,28 @@ final class SwitchController {
     private func commit() {
         pendingShow?.cancel()
         pendingShow = nil
-        overlay.hide()
+        frontCheck?.cancel()
+        // The switcher goes after Safari has been told to switch, not before.
+        defer { overlay.hide() }
         guard let s = session else { return }
         session = nil
         guard s.selected > 0, s.selected < s.context.tabs.count else { return }
         let tab = s.context.tabs[s.selected]
+        // The page in front may have changed since the switch began.
+        let front = s.front + (store.tabs(profile: s.context.profile, windowId: s.context.windowId)?.prefix(1) ?? [])
         store.markActivated(profile: s.context.profile, windowId: s.context.windowId, tabID: tab.id)
-        bridge.activate(tab: tab, profile: s.context.profile)
+        bridge.activate(tab: tab, front: front, profile: s.context.profile) { [weak self] in
+            log.info("the tab isn't in the front window: Safari's own tab order")
+            self?.store.reloadState()   // the tab wasn't activated after all
+            self?.bridge.cycleInTabOrder(reverse: s.reverse)
+        }
         SwitchCounter.increment()
     }
 
     func cancel() {
         pendingShow?.cancel()
         pendingShow = nil
+        frontCheck?.cancel()
         overlay.hide()
         session = nil
     }

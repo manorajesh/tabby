@@ -146,7 +146,8 @@ final class KeyTap {
                 begin()
                 onAction(.begin(reverse: reverse))
             }
-            startRepeat(id) { .step(reverse: reverse, isRepeat: true) }
+            // With nothing to switch to, the action has already ended the session.
+            if inSession { startRepeat(id) { .step(reverse: reverse, isRepeat: true) } }
         case (.tab, false), (.shiftTab, false):
             stopRepeat(id)
             if inSession { onAction(.tabReleased) }
