@@ -136,7 +136,9 @@ final class SafariBridge {
     /// Never asks, and never remembers: the user can change it at any time.
     private static var accessibilityAllowed: Bool {
         if #available(macOS 27.3, *) {
-            return AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionTargetBundleIdentifier: bundleID] as CFDictionary)
+            // kAXTrustedCheckOptionTargetBundleIdentifier by its value: SDKs before 27.3, such as the one
+            // GitHub builds with, don't have the name.
+            return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionTargetBundleIdentifier": bundleID] as CFDictionary)
         }
         return AXIsProcessTrusted()
     }
