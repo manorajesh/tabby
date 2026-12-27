@@ -40,7 +40,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         // The menu is already wide enough for the settings section: an open menu doesn't widen
         // when items are added.
         let font = NSFont.menuFont(ofSize: 0)
-        let widest = ["Switched tabs 999,999 times", "Turn On Safari Extension…", "Picture in Picture on Tab Switch"]
+        let widest = ["Switched tabs 999,999 times", "Turn On Safari Extension…", "Picture in Picture on Tab Switch",
+                      "Collapse Vertical Tabs with ⌘S"]
             .map { NSAttributedString(string: $0, attributes: [.font: font]).size().width }.max() ?? 0
         menu.minimumWidth = (MenuMetrics.titleX + widest + 72).rounded(.up)
     }
@@ -207,6 +208,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             }),
             viewItem(SwitchRow(title: "Copy Link with ⇧⌘C", isOn: Settings.copyLinkShortcut) { on in
                 Settings.copyLinkShortcut = on
+                return on
+            }),
+            viewItem(SwitchRow(title: "Collapse Vertical Tabs with ⌘S", isOn: Settings.verticalTabsShortcut) {
+                [weak self] on in
+                Settings.verticalTabsShortcut = on
+                if on, !SafariBridge.accessibilityAllowed {
+                    self?.menu.cancelTracking()
+                    SafariBridge.askForAccessibility()
+                }
                 return on
             }),
             // On its own: the action in the Shortcuts app copies links without the shortcut.

@@ -59,6 +59,17 @@ enum Settings {
         }
     }
 
+    /// Command-S collapses Safari's vertical tabs to icons and opens them again, as in Arc. Off by
+    /// default: it takes Save As's place, and needs Accessibility. Websites that use Command-S keep it.
+    static var verticalTabsShortcut: Bool {
+        get { UserDefaults.standard.bool(forKey: "verticalTabsShortcut") }
+        set {
+            guard newValue != verticalTabsShortcut else { return }
+            UserDefaults.standard.set(newValue, forKey: "verticalTabsShortcut")
+            NotificationCenter.default.post(Changed())
+        }
+    }
+
     /// Copied links lose the parameters that only track people (utm_…, fbclid and the like). On by default.
     static var cleanCopiedLinks: Bool {
         get { UserDefaults.standard.object(forKey: "cleanCopiedLinks") as? Bool ?? true }

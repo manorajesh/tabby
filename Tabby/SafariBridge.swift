@@ -114,7 +114,7 @@ final class SafariBridge {
     }
 
     /// Frame (and, when Accessibility happens to be allowed, title) of Safari's front window.
-    /// Tabby never asks for Accessibility; the window list gives the frame without any permission.
+    /// Tabby never asks for Accessibility for this; the window list gives the frame without any permission.
     func focusedWindow() -> WindowInfo? {
         guard let pid = safariPID else { return nil }
         if Self.accessibilityAllowed, let info = axFocusedWindow(pid: pid) { return info }
@@ -133,14 +133,21 @@ final class SafariBridge {
     }
 
     /// Whether tabby may use Accessibility with Safari. macOS 27.3 can allow it for some apps only.
-    /// Never asks, and never remembers: the user can change it at any time.
-    private static var accessibilityAllowed: Bool {
+    /// Never remembers: the user can change it at any time.
+    static var accessibilityAllowed: Bool { accessibilityAllowed(asking: false) }
+
+    /// Has macOS ask for Accessibility if it isn't allowed. Only for turning on what can't work without.
+    static func askForAccessibility() { _ = accessibilityAllowed(asking: true) }
+
+    private static func accessibilityAllowed(asking: Bool) -> Bool {
+        // kAXTrustedCheckOptionPrompt by its value: the constant is a global variable, which Swift 6 won't read.
+        var options: [String: Any] = ["AXTrustedCheckOptionPrompt": asking]
         if #available(macOS 27.3, *) {
             // kAXTrustedCheckOptionTargetBundleIdentifier by its value: SDKs before 27.3, such as the one
             // GitHub builds with, don't have the name.
-            return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionTargetBundleIdentifier": bundleID] as CFDictionary)
+            options["AXTrustedCheckOptionTargetBundleIdentifier"] = bundleID
         }
-        return AXIsProcessTrusted()
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
 
     private func axFocusedWindow(pid: pid_t) -> WindowInfo? {
@@ -165,7 +172,7 @@ final class SafariBridge {
 
     /// Opens a window of the profile called `profileName` with Safari's own File ▸ New Window ▸
     /// "New <profile> Window", the only way to open a profile's first window of a Safari session:
-    /// its extension isn't running before that. Needs Accessibility, which tabby never asks for;
+    /// its extension isn't running before that. Needs Accessibility, which tabby doesn't ask for here;
     /// false without it, or if Safari has no such menu item. Reading the menus takes a call to
     /// Safari for each item, so it's done off the main thread.
     func openWindowFromMenu(profileName: String) async -> Bool {

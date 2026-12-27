@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// "Copied current URL", in the top-right corner of Safari's window after Shift-Command-C (or
-/// "Copied Markdown link" after Option-Shift-Command-C); also where tabby says what went wrong.
+/// "Copied Markdown link" after Option-Shift-Command-C); also where tabby says that a website used
+/// Command-S, or what went wrong.
 ///
 /// The pill is Liquid Glass with the system's materialize transition: the glass and its
 /// refraction form in place, then dissolve away. The panel is built on first use and reused.
@@ -31,6 +32,8 @@ final class CopyToast: NSPanel {
         static let markdown = success("Copied Markdown link")
         static let cleanURL = success("Copied clean URL")
         static let cleanMarkdown = success("Copied clean Markdown link")
+        /// Command-S went to the page, not to the vertical tabs.
+        static let pageUsedCommandS = Message(text: "This website used ⌘S", symbol: "globe", hold: 1.4)
         static let noAddress = failure("This page has no address to copy", hold: 1.1)
         static let profileFailure = failure("Can’t open window. Check tabby in Safari → Settings → Profiles.")
         /// Safari hasn't started tabby in this profile since it opened, and tabby can't use its menus.
