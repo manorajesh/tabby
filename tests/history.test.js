@@ -1065,3 +1065,62 @@ test("the manifest names no script for every page, and asks for no more sites th
     assert.equal(manifest.content_scripts, undefined);
     assert.deepEqual(manifest.permissions, ["tabs", "nativeMessaging", "scripting", "<all_urls>"]);
 });
+
+// hearCommandS in a fake page: window > body, with the page's own listener on one of them.
+async function pressCommandS({ on = "body", does = () => {}, hasFocus = true, inFrame = false } = {}) {
+    const { run } = await setup();
+    const answers = [];
+    const node = (name) => ({ name, list: [],
+        addEventListener(_, fn, capture = false) { if (!this.list.some((l) => l.fn === fn && l.capture === capture)) this.list.push({ fn, capture }); },
+        removeEventListener(_, fn, capture = false) { this.list = this.list.filter((l) => l.fn !== fn || l.capture !== capture); } });
+    const window = node("window"), body = node("body"), later = [];
+    const ctx = vm.createContext({ window, Event: { CAPTURING_PHASE: 1 }, setTimeout: (fn, ms) => later.push({ fn, ms }),
+        document: { hasFocus: () => hasFocus, activeElement: { tagName: inFrame ? "IFRAME" : "BODY" } },
+        browser: { runtime: { sendMessage: async (m) => { answers.push(m.used); } } } });
+    (on === "body" ? body : window).addEventListener("keydown", does, false);
+    const heard = vm.runInContext(run("`(${hearCommandS})()`"), ctx);
+    const event = { isTrusted: true, metaKey: true, key: "s", defaultPrevented: false, cancelBubble: false, now: false,
+        preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.cancelBubble = true; },
+        stopImmediatePropagation() { this.cancelBubble = this.now = true; }, composedPath: () => [body, window] };
+    for (const [at, capture] of [[window, true], [body, true], [body, false], [window, false]]) {
+        if (event.cancelBubble) break;
+        event.currentTarget = at;
+        event.eventPhase = capture ? 1 : 3;
+        for (const l of [...at.list]) if (l.capture === capture && !event.now) l.fn(event);
+    }
+    later.filter((t) => t.ms === 0).forEach((t) => t.fn());
+    return { heard, answers, prevented: event.defaultPrevented, left: window.list.length + body.list.length };
+}
+
+test("Command-S: a page that uses it keeps it; one that doesn't leaves it to tabby, without Save As", async () => {
+    const uses = (e) => e.preventDefault();
+    for (const on of ["body", "window"]) {
+        assert.deepEqual(await pressCommandS({ on, does: uses }), { heard: true, answers: [true], prevented: true, left: 1 });
+        assert.deepEqual(await pressCommandS({ on }), { heard: true, answers: [false], prevented: true, left: 1 });
+    }
+    assert.deepEqual((await pressCommandS({ does: (e) => { e.preventDefault(); e.stopPropagation(); } })).answers, [true]);
+    assert.deepEqual((await pressCommandS({ does: (e) => { e.preventDefault(); e.stopImmediatePropagation(); } })).answers, [true]);
+    // Only kept from the rest of the page, as many text fields do with every key.
+    const stopped = await pressCommandS({ does: (e) => e.stopPropagation() });
+    assert.deepEqual([stopped.answers, stopped.prevented], [[false], true]);
+});
+
+test("Command-S: only the frame with the keyboard listens", async () => {
+    assert.equal((await pressCommandS({ hasFocus: false })).heard, false);
+    assert.equal((await pressCommandS({ inFrame: true })).heard, false);
+});
+
+test("Command-S: the page's answers reach tabby, and only the window's own profile gives one", async () => {
+    const { events, tabs, sent } = await setup(() => ({ profile: "me" }));
+    const answers = () => sent.filter((m) => m.type === "command-s").map((m) => m.answer);
+    const ask = (profile) => events["port.onMessage"]({ name: "commandS", userInfo: { profile, windowId: 1 } });
+    tabs.query = async () => [tab(1, true)];
+    tabs.executeScript = async () => [false, true];
+    await ask("me");
+    tabs.executeScript = async () => { throw new Error("no access"); };
+    await ask("me");
+    await ask("work");
+    events["runtime.onMessage"]({ type: "command-s", used: true }, {});
+    events["runtime.onMessage"]({ type: "command-s", used: false }, {});
+    assert.deepEqual(answers(), ["listening", "unused", "used", "unused"]);
+});

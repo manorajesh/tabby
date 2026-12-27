@@ -26,6 +26,8 @@ final class KeyTap {
         case copyLink
         /// Option-Shift-Command-C: copy it as a Markdown link, [title](url).
         case copyMarkdownLink
+        /// Command-S, by the key that types S: collapse or open the vertical tabs.
+        case toggleVerticalTabs(key: Int)
     }
 
     enum Direction { case left, right, up, down }
@@ -41,6 +43,7 @@ final class KeyTap {
     private var copyLinkRefs: [EventHotKeyRef] = []
     /// Holding Shift-Command-C copies once, until it's released.
     private var copyLinkDown = false
+    private var verticalTabsRef: (hotKey: EventHotKeyRef, key: Int)?
     private var modifierPoll: DispatchSourceTimer?
     private var repeatTask: Task<Void, Never>?
     /// The held key the task repeats.
@@ -56,7 +59,7 @@ final class KeyTap {
     private static let signature: OSType = 0x5442_4259 // 'TBBY'
     private enum ID: UInt32 {
         case tab = 1, shiftTab, escape, copyLink, enter, close, left, right, up, down
-        case copyMarkdownLink = 20, mute, search
+        case copyMarkdownLink = 20, mute, search, verticalTabs
         case profile0 = 30, profile1, profile2, profile3, profile4, profile5, profile6, profile7, profile8, profile9
     }
     private static let digitKeys = [kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4,
@@ -72,9 +75,11 @@ final class KeyTap {
 
     private var settingsObservation: NotificationCenter.ObservationToken?
 
-    /// C may be another key now. The switcher's letters are looked up each time it opens.
+    /// C and S may be other keys now. The switcher's letters are looked up each time it opens.
     @objc private func layoutChanged() {
-        guard !copyLinkRefs.isEmpty else { return }
+        guard !copyLinkRefs.isEmpty || verticalTabsRef != nil else { return }
+        if let ref = verticalTabsRef { UnregisterEventHotKey(ref.hotKey) }
+        verticalTabsRef = nil
         copyLinkRefs.forEach { UnregisterEventHotKey($0) }
         copyLinkRefs = []
         copyLinkDown = false
@@ -153,6 +158,15 @@ final class KeyTap {
             copyLinkRefs = []
             copyLinkDown = false
         }
+        // Doesn't need the extension. Without Accessibility it could do nothing: Safari keeps its Command-S.
+        let wantVerticalTabs = safariFrontmost && Settings.verticalTabsShortcut && SafariBridge.accessibilityAllowed
+        if wantVerticalTabs, verticalTabsRef == nil {
+            let s = Self.key(typing: "s", held: cmdKey)?.key ?? kVK_ANSI_S
+            verticalTabsRef = register(s, cmdKey, .verticalTabs).map { ($0, s) }
+        } else if !wantVerticalTabs, let ref = verticalTabsRef {
+            UnregisterEventHotKey(ref.hotKey)
+            verticalTabsRef = nil
+        }
     }
 
     private func hotKey(_ id: ID?, pressed: Bool) {
@@ -209,6 +223,9 @@ final class KeyTap {
             guard !inSession, !copyLinkDown else { return }
             copyLinkDown = true
             onAction(id == .copyLink ? .copyLink : .copyMarkdownLink)
+        case (.verticalTabs, true):
+            guard !inSession, let ref = verticalTabsRef else { return }
+            onAction(.toggleVerticalTabs(key: ref.key))
         case (_, true) where id.rawValue >= ID.profile0.rawValue:
             guard !inSession else { return }
             onAction(.profile(Int(id.rawValue - ID.profile0.rawValue)))

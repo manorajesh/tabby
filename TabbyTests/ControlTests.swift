@@ -139,3 +139,17 @@ import Testing
         #expect(CopyToast.room(over: NSRect(x: -500, y: 0, width: 600, height: 700), on: screen) == 200)
     }
 }
+
+/// Command-S on Safari's vertical tabs.
+struct VerticalTabsTests {
+    @Test func collapsingRemembersTheWidth() {
+        let next = VerticalTabs.toggle(width: 260, remembered: 210)
+        #expect(next.divider == 0 && next.remembered == 260)
+    }
+
+    @Test(arguments: [(260.0, 260.0), (0, 210), (52, 210)])
+    func openingGoesBackToIt(remembered: Double, divider: Double) {
+        let next = VerticalTabs.toggle(width: 52, remembered: remembered)
+        #expect(next.divider == divider && next.remembered == remembered)
+    }
+}

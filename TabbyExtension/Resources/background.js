@@ -246,6 +246,10 @@ function takeSites(sites) {
 }
 
 browser.runtime.onMessage.addListener((message, sender) => {
+    if (message?.type === "command-s") {
+        send({ type: "command-s", answer: message.used ? "used" : "unused" });
+        return;
+    }
     if (message?.type !== "pip") return;
     const muted = sender.tab?.mutedInfo?.muted ?? tabs.get(sender.tab?.id)?.muted;
     // Asked as the page is hidden: only when another tab took its place. Its tab is still the
@@ -305,6 +309,65 @@ async function loadSettings() {
     if (typeof reply?.autoPiP === "boolean") takePiP(reply.autoPiP);
     if (typeof reply?.thumbnails === "boolean") thumbnails = reply.thumbnails;
     if (Array.isArray(reply?.noThumbnails)) takeSites(reply.noThumbnails);
+}
+
+// ---------- Command-S ----------
+// tabby's Command-S is for what a page leaves: this runs in the page's frames just before tabby
+// sends the key, and hears that one press after the page's own listeners. Returns whether this frame
+// has the keyboard. A page uses the key if it prevents what Safari would do; if it doesn't, this
+// does, or Safari would open Save As.
+function hearCommandS() {
+    if (!document.hasFocus() || /^I?FRAME$/.test(document.activeElement?.tagName ?? "")) return false;
+    globalThis.tabbyStopHearing?.();
+    let press = null, path = [];
+    const stop = () => {
+        for (const node of [window, ...path]) {
+            node.removeEventListener("keydown", hear, true);
+            node.removeEventListener("keydown", hear, false);
+        }
+        globalThis.tabbyStopHearing = null;
+    };
+    const answer = (used) => {
+        stop();
+        browser.runtime.sendMessage({ type: "command-s", used }).catch(() => {});
+    };
+    function hear(event) {
+        if (!press) {
+            if (!event.isTrusted || !event.metaKey || event.key === "Meta") return;
+            press = event;
+            // A page may stop the event anywhere on its way: listen at every step, added now to come
+            // after the page's own.
+            path = event.composedPath().filter((node) => node !== window);
+            for (const node of path) {
+                node.addEventListener("keydown", hear, true);
+                node.addEventListener("keydown", hear, false);
+            }
+            // Stopped at once, before the listener there: it was still used if it was prevented.
+            setTimeout(() => { if (globalThis.tabbyStopHearing === stop && press.defaultPrevented) answer(true); }, 0);
+        } else if (event !== press) {
+            return;
+        }
+        if (event.defaultPrevented) return answer(true);
+        const last = event.cancelBubble || (event.currentTarget === window && event.eventPhase !== Event.CAPTURING_PHASE);
+        if (!last) return;
+        event.preventDefault();
+        answer(false);
+    }
+    globalThis.tabbyStopHearing = stop;
+    window.addEventListener("keydown", hear, true);
+    window.addEventListener("keydown", hear, false);
+    setTimeout(() => { if (globalThis.tabbyStopHearing === stop) stop(); }, 1000);
+    return true;
+}
+
+async function commandS(windowId) {
+    let listening = false;
+    try {
+        const [tab] = await browser.tabs.query({ active: true, windowId });
+        const frames = await browser.tabs.executeScript(tab.id, { code: `(${hearCommandS})()`, allFrames: true, runAt: "document_start" });
+        listening = frames.some((heard) => heard === true);
+    } catch { /* the Start Page, or a site without access */ }
+    send({ type: "command-s", answer: listening ? "listening" : "unused" });
 }
 
 // ---------- favicon files ----------
@@ -906,6 +969,9 @@ async function onAppMessage(message) {
         } catch (e) {
             console.warn("tabby: mute failed", e);
         }
+    } else if (name === "commandS") {
+        // Only this window's profile may answer.
+        if (info.profile && info.profile === profile) await commandS(Number(info.windowId));
     } else if (name === "newWindow" || name === "retryNewWindow") {
         // Control-<n> in tabby: a window for this profile, where the current window is.
         if (!profile) await send({ type: "hello" }); // learn this instance's profile

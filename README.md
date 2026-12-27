@@ -57,6 +57,11 @@
   Link (as Markdown too). They need tabby and Safari to be open, and Safari control; switching
   profiles also needs **Profile Shortcuts** on. If tabby isn't running, the first try may only open
   it: run the action again.
+- **Command-S** collapses Safari's vertical tabs (Safari 27.3 and later) to icons and opens them again at
+  the width they had, like Arc. It's off at first: turn it on in Settings → **Collapse Vertical Tabs with ⌘S**
+  and allow tabby in **Privacy & Security → Accessibility** when macOS asks. A website that uses ⌘S itself
+  keeps it: the tabs go back, and a small message says so. In windows with vertical tabs it takes the place of Safari's
+  Save As, which stays in the File menu; other windows keep theirs.
 - Each window starts with its active tab. New foreground tabs go first. Background tabs go just
   behind the current tab, newest first. After Safari reopens, the tabs you used
   last follow the ones you have visited since; other tabs already open join when selected.
@@ -73,7 +78,8 @@
   switcher has a solid background instead of glass.
 
 tabby is a native menu bar app that uses about 25 to 40 MB of memory and no CPU while idle (see
-[Performance](#performance)). It needs no Accessibility or Input Monitoring permission.
+[Performance](#performance)). It needs no Input Monitoring permission, and Accessibility
+only for Command-S.
 
 ## Install
 
@@ -241,8 +247,9 @@ Icons come from one vector drawing: `swift scripts/make-icons.swift` regenerates
 Nothing tabby learns about your tabs leaves your Mac. What it has access to, and what it keeps:
 
 - **The extension** can read every page (Safari asks you to allow this, and the switcher works
-  without it, showing titles only). It uses that for three things: a picture of the current page
-  for the switcher, the page's icon, and Picture in Picture. With Picture in Picture off, no tabby
+  without it, showing titles only). It uses that for four things: a picture of the current page
+  for the switcher, the page's icon, Picture in Picture, and, if you turn on ⌘S for vertical tabs,
+  whether the page used that key press. With Picture in Picture off, no tabby
   script is loaded into newly opened pages.
 - **Thumbnails** show a page's layout, pictures and colours with every word painted over: the
   extension's helper finds the text (with Apple's Vision, on your Mac) and draws a bar in its

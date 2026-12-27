@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .profile(let number): self?.profiles.switchTo(number: number)
         case .copyLink: self?.copyLink()
         case .copyMarkdownLink: self?.copyLink(asMarkdown: true)
+        case .toggleVerticalTabs(let key): self?.toggleVerticalTabs(key: key)
         default: self?.controller.handle(action)
         }
     }
@@ -164,6 +165,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if toast == nil { toast = CopyToast() }
         toast?.show(message, over: frame)
     }
+
+    // MARK: Vertical tabs
+
+    /// Command-S. The vertical tabs move at once, and the page in front gets the key too: if it turns
+    /// out to use it, the tabs go back. A site that used it last time is asked first instead. In a
+    /// window without vertical tabs the key is only Safari's and the page's.
+    private func toggleVerticalTabs(key: Int) {
+        guard let pid = bridge.safariPID else { return }
+        // Pressed again before the page has answered: that press is for the tabs alone.
+        if askingPage {
+            if !tabsWait { tabsMoved.toggle(); Task.immediate { _ = await VerticalTabs.toggle(pid: pid) } }
+            return
+        }
+        askingPage = true
+        Task.immediate {
+            defer { askingPage = false }
+            let window = bridge.focusedWindow()
+            let context = isReady ? store.context(windowTitle: window?.title) : nil
+            let site = context?.tabs.first.flatMap { Settings.site(of: $0.url) }
+            tabsWait = site.map(sitesUsingCommandS.contains) ?? false
+            tabsMoved = !tabsWait
+            switch tabsWait ? await VerticalTabs.look(pid: pid) : await VerticalTabs.toggle(pid: pid) {
+            case .noVerticalTabs:
+                if bridge.isFrontmost { VerticalTabs.passOnCommandS(key: key, to: pid) }
+                return
+            case .failed: return
+            case .found, .toggled: break
+            }
+            var answer: Shared.CommandSAnswer?
+            if let context, await page.listen(profile: context.profile, windowId: context.windowId), bridge.isFrontmost {
+                answer = await page.press { VerticalTabs.passOnCommandS(key: key, to: pid) }
+            }
+            log.debug("Command-S: \(answer?.rawValue ?? "no answer", privacy: .public)")
+            // Only a page that says so has used it: no answer means nothing.
+            let used = answer == .used
+            if let site {
+                if used { sitesUsingCommandS.insert(site) } else { sitesUsingCommandS.remove(site) }
+            }
+            if used { say(.pageUsedCommandS, over: window?.frame) }
+            if tabsWait ? !used : used && tabsMoved { _ = await VerticalTabs.toggle(pid: pid) }
+        }
+    }
+
+    private lazy var page = PageCommandS()
+    private var askingPage = false
+    /// The tabs stay put until the page has answered.
+    private var tabsWait = false
+    /// Whether the tabs are now the other way than before the press the page was asked about.
+    private var tabsMoved = false
+    /// Sites that used Command-S when it was last pressed there. Only in memory.
+    private var sitesUsingCommandS: Set<String> = []
 
     // MARK: Copy link
 

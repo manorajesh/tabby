@@ -34,6 +34,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             reply["thumbnails"] = known?.thumbnails ?? true
             if let known { reply["noThumbnails"] = known.noThumbnails }
         case "key": takeKeys(message)
+        case "command-s":
+            if let answer = (message["answer"] as? String).flatMap(Shared.CommandSAnswer.init) { Shared.postDarwin(answer.note) }
         case "log": log.info("extension [\(profile, privacy: .public)]: \(message["text"] as? String ?? "", privacy: .public)")
         default: break
         }
